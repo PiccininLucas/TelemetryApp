@@ -202,6 +202,10 @@ class SessionPool:
         self._evict()
         return self._open[session_id]
 
+    def peek(self, session_id: str) -> OpenSession | None:
+        """The session if it is open, without opening it or counting a use."""
+        return self._open.get(session_id)
+
     def _touch(self, session_id: str) -> None:
         if session_id in self._order:
             self._order.remove(session_id)

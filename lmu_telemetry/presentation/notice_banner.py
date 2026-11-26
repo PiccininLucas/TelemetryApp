@@ -37,6 +37,7 @@ class NoticeBanner(QtWidgets.QFrame):
         self.setObjectName("notice")
         self.setProperty("role", "notice")
         self._notes: list[str] = []
+        self.detail = ""
         self.severity = Severity.WARNING
         self._apply_severity(Severity.WARNING)
 
@@ -71,9 +72,19 @@ class NoticeBanner(QtWidgets.QFrame):
         return list(self._notes)
 
     def show_notes(self, notes: list[str] | tuple[str, ...],
-                   severity: Severity = Severity.WARNING) -> None:
-        """Show `notes`, or hide the banner when there are none."""
+                   severity: Severity = Severity.WARNING, *, detail: str = "") -> None:
+        """Show `notes`, or hide the banner when there are none.
+
+        Args:
+            detail: What a developer needs and the user does not - a path, the
+                library's own words. Kept out of the sentence, on hover and
+                for screen readers.
+        """
         self._notes = [note for note in notes if note]
+        self.detail = detail
+        self.body.setToolTip(
+            strings.NOTICE_DETAIL_TOOLTIP.format(detail=detail) if detail else "")
+        self.setAccessibleDescription(detail)
         if not self._notes:
             self.hide()
             return
@@ -89,6 +100,9 @@ class NoticeBanner(QtWidgets.QFrame):
 
     def clear(self) -> None:
         self.show_notes([])
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        return [] if self.isHidden() else [self.dismiss]
 
     def _apply_severity(self, severity: Severity) -> None:
         self.severity = severity

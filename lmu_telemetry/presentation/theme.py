@@ -116,6 +116,14 @@ ACCENT = PALETTE.accent
 WARNING = "#f0b132"
 ERROR = "#e5484d"
 
+#: The focus ring: where the keyboard is. The lightest colour the palette has
+#: (15:1 on a panel), never the accent: the accent already means "chosen" - a
+#: checked chip, a selected row - and focus and choice are two different facts
+#: that must never look the same. It differs in width too, so it is not told
+#: apart by colour alone: two pixels, where the accent's outline is one.
+FOCUS = PALETTE.text
+FOCUS_WIDTH = 2
+
 #: The type scale, by step: `TYPE.caption`, `TYPE.body`...
 TYPE = PALETTE.sizes
 #: Text pyqtgraph draws itself (plot titles), as the CSS size it expects.
@@ -388,6 +396,7 @@ def _stylesheet(d: Palette) -> str:
     warning_tint = f"rgba({', '.join(map(str, _rgb(WARNING)))}, 0.12)"
     error_tint = f"rgba({', '.join(map(str, _rgb(ERROR)))}, 0.14)"
     py, px = d.pad
+    fw = FOCUS_WIDTH
     tint = f"rgba({d.accent_rgb}, 0.18)"
     tint_hover = f"rgba({d.accent_rgb}, 0.10)"
     return f"""
@@ -493,6 +502,12 @@ def _stylesheet(d: Palette) -> str:
     QToolButton:disabled {{
         color: {d.text_disabled};
     }}
+    /* Focus: a ring two pixels wide in the focus colour. The padding gives
+       back the extra pixel, so a focused button does not grow. */
+    QToolButton:focus {{
+        border: {fw}px solid {FOCUS};
+        padding: {py - 1}px {max(px - 6, 5) - 1}px;
+    }}
     /* Channel chips above the traces: small, outlined, filled when on. */
     QToolButton[role="chip"] {{
         border: 1px solid {d.border};
@@ -502,6 +517,10 @@ def _stylesheet(d: Palette) -> str:
     }}
     QToolButton[role="chip"]:disabled {{
         border-color: transparent;
+    }}
+    QToolButton[role="chip"]:focus {{
+        border: {fw}px solid {FOCUS};
+        padding: 1px 7px;
     }}
     QStatusBar {{
         background-color: {d.background};
@@ -532,8 +551,15 @@ def _stylesheet(d: Palette) -> str:
         color: {d.text};
         border-bottom-color: {d.accent};
     }}
+    /* A focused tab is boxed, where a chosen one is underlined. */
+    QTabBar::tab:focus {{
+        color: {d.text};
+        border: {fw}px solid {FOCUS};
+        padding: {py - 1}px {px + 2}px;
+    }}
 
-    /* Lists and tables. */
+    /* Lists and tables. Their focus ring is `focus_ring.FocusRing`, laid
+       over them, so it takes no room from their rows. */
     QTreeWidget, QTreeView, QTableWidget, QTableView {{
         background-color: {d.surface};
         alternate-background-color: {d.surface};
@@ -572,8 +598,12 @@ def _stylesheet(d: Palette) -> str:
         padding: {max(py - 2, 2)}px {px}px;
         min-height: 18px;
     }}
-    QComboBox:hover, QComboBox:focus {{
+    QComboBox:hover {{
         border-color: {d.accent};
+    }}
+    QComboBox:focus {{
+        border: {fw}px solid {FOCUS};
+        padding: {max(py - 2, 2) - 1}px {px - 1}px;
     }}
     QComboBox::drop-down {{
         border: none;
@@ -595,9 +625,9 @@ def _stylesheet(d: Palette) -> str:
         selection-background-color: {d.accent};
         selection-color: {d.on_accent};
     }}
-    /* An editor inside a table always has focus, so it keeps the accent. */
     QLineEdit:focus {{
-        border-color: {d.accent};
+        border: {fw}px solid {FOCUS};
+        padding: {max(py - 3, 2) - 1}px 7px;
     }}
     QPushButton {{
         background-color: {d.raised};
@@ -607,6 +637,10 @@ def _stylesheet(d: Palette) -> str:
     }}
     QPushButton:hover {{
         border-color: {d.accent};
+    }}
+    QPushButton:focus {{
+        border: {fw}px solid {FOCUS};
+        padding: {py - 1}px {px + 3}px;
     }}
     QPushButton:disabled {{
         color: {d.text_disabled};
@@ -685,15 +719,64 @@ def _stylesheet(d: Palette) -> str:
     }}
     QToolButton#notice_dismiss {{
         color: {d.text_muted};
-        padding: 0 4px;
+        padding: 1px 4px;
+    }}
+    QToolButton#notice_dismiss:focus {{
+        padding: 0 3px;
     }}
     QLabel[role="heading"] {{
         color: {d.text_muted};
         font-family: {d.font_display};
         padding: 6px 4px 4px 4px;
     }}
+    /* Secondary information - a caption under the map, laps left out of a
+       measurement. Muted, never the disabled grey: it is read, so it meets
+       AA (7.2:1 on a panel, where the disabled grey is 3:1). */
     QLabel[role="placeholder"] {{
-        color: {d.text_disabled};
+        color: {d.text_muted};
+    }}
+
+    /* A panel with nothing to draw (`panel_state.EmptyState`): why, in a
+       title, and what to do next, in a line under it. Readable, not greyed:
+       an empty panel must not look like a broken one. */
+    QFrame#empty_state {{
+        border: {fw}px solid transparent;
+        border-radius: {r}px;
+    }}
+    QFrame#empty_state:focus {{
+        border-color: {FOCUS};
+    }}
+    QLabel#empty_state_title {{
+        color: {d.text};
+        font-family: {d.font_display};
+        font-size: {t.body}px;
+    }}
+    QLabel#empty_state_hint {{
+        color: {d.text_muted};
+    }}
+
+    /* The ring laid over a table, a list, the traces or the card while it
+       has the keyboard (`focus_ring.FocusRing`). The selected row keeps its
+       tint under it, so focus and selection never look the same. */
+    QFrame#focus_ring {{
+        background: transparent;
+        border: {fw}px solid {FOCUS};
+        border-radius: {max(r - 4, 2)}px;
+    }}
+    QFrame#chart_plots, QScrollArea#detail_scroll {{
+        background: transparent;
+        border: none;
+    }}
+
+    /* Import progress, in the status bar. */
+    QProgressBar {{
+        background-color: {d.raised};
+        border: 1px solid {d.border};
+        border-radius: 4px;
+    }}
+    QProgressBar::chunk {{
+        background-color: {d.accent};
+        border-radius: 3px;
     }}
 
     /* The session header: a strip of figures across the top of the window. */
@@ -705,7 +788,7 @@ def _stylesheet(d: Palette) -> str:
     }}
     QScrollArea#header_scroll, QWidget#header_content,
     QScrollArea#chart_chrome, QWidget#chart_chrome_content,
-    QScrollArea#detail_scroll, QWidget#detail_content {{
+    QWidget#detail_content {{
         background: transparent;
         border: none;
     }}

@@ -301,9 +301,36 @@ lists the chosen session's laps with their sectors. Laps that cannot be
 compared — partial, invalidated, or touching the pit lane — are dimmed rather
 than hidden: they still hold telemetry worth looking at.
 
+Imports run in the background: the status bar shows which file of how many is
+being read, with a **Cancelar** button, and ends with a summary; a file that
+cannot be imported is listed with the reason and what to do about it.
+
 The window opens on the fastest comparable lap of the most recent session, which
-is almost always the lap you just drove. A lap loads in about 150 ms; the
-session file stays open so moving between laps of one session is instant.
+is almost always the lap you just drove. The first lap of a session takes about
+half a second, because every comparable lap of it is analysed then, and the
+panels say "Abrindo a sessão…" while it happens. The file stays open, so other
+laps of the same session open in about a quarter of a second.
+
+Every panel says why it is empty and what to do next, and a session that cannot
+be opened says why (in use by the game, not a recording, cut short) in a red
+banner above the traces.
+
+### Keyboard
+
+The whole flow works without the mouse, and the focused control always carries
+a light two-pixel ring.
+
+| Keys | What |
+| --- | --- |
+| Ctrl+O · F5 | Import a session · refresh the catalog |
+| Ctrl+F | Search the sessions |
+| Ctrl+1 … Ctrl+6 | Go to Sessões, Voltas, the traces, Curvas, the corner card, Consistência (Exibir ▸ Ir para o painel) |
+| Tab · Shift+Tab | Next · previous control, in the window's reading order |
+| Ctrl+R | Pin the lap on screen as the reference |
+| Alt+E ▸ M | The comparison menu |
+| ← → (Shift: ×10) · Page Up/Down · Home/End | In the traces: move the cursor 10 m · from corner to corner · to the ends of the lap |
+| F2 · Enter | In the corner table: rename the corner · zoom the traces onto it |
+| ← → | In a row of chips: the previous or next choice |
 
 When a session's clock had to be corrected against `GPS Time`, an amber banner
 says so at the top of the window. That is not decoration — it is the only sign

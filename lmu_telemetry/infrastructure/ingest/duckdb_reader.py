@@ -62,16 +62,39 @@ def open_session(path: Path | str) -> duckdb.DuckDBPyConnection:
     """
     path = Path(path)
     if not path.is_file():
-        raise SessionFileMissingError(strings.ERR_FILE_NOT_FOUND.format(path=path))
+        raise SessionFileMissingError(strings.ERR_FILE_NOT_FOUND, detail=str(path))
 
     try:
         # read_only also prevents DuckDB from creating an empty database when
         # the path is wrong, which would otherwise fail silently much later.
         return duckdb.connect(str(path), read_only=True)
     except duckdb.Error as exc:
+        logger.error("Could not open %s: %s", path, exc)
         raise SessionFileError(
-            strings.ERR_FILE_UNREADABLE.format(path=path, detail=exc)
+            open_failure_message(str(exc)),
+            detail=strings.ERR_DETAIL.format(path=path, detail=exc),
         ) from exc
+
+
+def open_failure_message(error: str) -> str:
+    """The user's sentence for a file DuckDB would not open.
+
+    DuckDB says only "IO Error" for all of these, so the cause is read from its
+    words, which were checked against each case on Windows and Linux:
+
+    - **in use**: the game holds the file while it records ("being used by
+      another process" on Windows, "Could not set lock" elsewhere);
+    - **not a database**: any other file renamed `.duckdb`, or an empty one;
+    - **incomplete**: a recording cut short, read past its end.
+    """
+    words = error.lower()
+    if "used by another process" in words or "lock" in words:
+        return strings.ERR_FILE_LOCKED
+    if "not a valid duckdb database" in words:
+        return strings.ERR_FILE_NOT_DUCKDB
+    if "end of the file" in words or "corrupt" in words or "checksum" in words:
+        return strings.ERR_FILE_TRUNCATED
+    return strings.ERR_FILE_UNREADABLE
 
 
 def list_tables(con: duckdb.DuckDBPyConnection) -> list[str]:

@@ -40,6 +40,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from lmu_telemetry.application.ports import CatalogGateway
 from lmu_telemetry.domain.records import LapRow, SessionRow
 from lmu_telemetry.presentation import theme
+from lmu_telemetry.presentation.focus_ring import FocusRing
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelAction, PanelState
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.formatting import format_lap_time
 from lmu_telemetry.shared.logging_config import get_logger
@@ -156,6 +158,8 @@ class SessionBrowser(QtWidgets.QWidget):
     #: The empty state's buttons: the window owns the file dialogs.
     import_requested = QtCore.Signal()
     import_folder_requested = QtCore.Signal()
+    #: "Tentar de novo" under an unreadable catalog: the window reloads it.
+    reload_requested = QtCore.Signal()
 
     def __init__(
         self, catalog: CatalogGateway, parent: QtWidgets.QWidget | None = None
@@ -169,6 +173,9 @@ class SessionBrowser(QtWidgets.QWidget):
         self._current: LapSelection | None = None
         self._reference: LapSelection | None = None
         self._filling = False
+        #: The last `reload` could not read the catalog: the list is empty
+        #: because of an error, not because nothing was imported.
+        self.catalog_unreadable = False
         self._build()
 
     # -- construction ------------------------------------------------------
@@ -200,6 +207,8 @@ class SessionBrowser(QtWidgets.QWidget):
 
         self.tree = _SessionList()
         self.tree.setAccessibleName(strings.BROWSER_LIST_NAME)
+        self.tree.setTabKeyNavigation(False)
+        FocusRing(self.tree)
         self.tree.setColumnCount(3)
         self.tree.setHeaderLabels([
             strings.BROWSER_COLUMN_SESSION, strings.BROWSER_COLUMN_BEST,
@@ -225,7 +234,11 @@ class SessionBrowser(QtWidgets.QWidget):
         self.count.setProperty("role", "caption")
         layout.addWidget(self.count)
 
-        self.placeholder = self._build_placeholder()
+        # The shared empty state: nothing imported, nothing matching, or a
+        # catalog that cannot be read - each with the button that fixes it.
+        self.placeholder = EmptyState()
+        self.placeholder_title = self.placeholder.title
+        self.placeholder_hint = self.placeholder.hint
         layout.addWidget(self.placeholder, stretch=1)
         self.placeholder.hide()
 
@@ -251,39 +264,32 @@ class SessionBrowser(QtWidgets.QWidget):
         combo.view().setMinimumWidth(220)
         return combo
 
-    def _build_placeholder(self) -> QtWidgets.QWidget:
-        """The empty state: what is missing, and the button that fixes it."""
-        box = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(box)
-        layout.setContentsMargins(12, 24, 12, 24)
-        layout.setSpacing(8)
-        layout.addStretch(1)
+    def _request_import(self) -> None:
+        self.import_requested.emit()
 
-        self.placeholder_title = QtWidgets.QLabel()
-        self.placeholder_title.setProperty("role", "heading")
-        self.placeholder_title.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.placeholder_hint = QtWidgets.QLabel()
-        self.placeholder_hint.setProperty("role", "placeholder")
-        self.placeholder_hint.setWordWrap(True)
-        self.placeholder_hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.placeholder_title)
-        layout.addWidget(self.placeholder_hint)
+    def _request_import_folder(self) -> None:
+        self.import_folder_requested.emit()
 
-        # Stacked, not side by side: the panel is often narrower than two
-        # buttons, and a row of them would set the window's minimum width.
-        buttons = QtWidgets.QVBoxLayout()
-        buttons.setAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
-        self.import_button = QtWidgets.QPushButton(strings.BROWSER_IMPORT_FILES)
-        self.import_button.clicked.connect(self.import_requested)
-        self.import_folder_button = QtWidgets.QPushButton(strings.BROWSER_IMPORT_FOLDER)
-        self.import_folder_button.clicked.connect(self.import_folder_requested)
-        self.clear_button = QtWidgets.QPushButton(strings.BROWSER_CLEAR_FILTERS)
-        self.clear_button.clicked.connect(self.clear_filters)
-        for button in (self.import_button, self.import_folder_button, self.clear_button):
-            buttons.addWidget(button, alignment=QtCore.Qt.AlignmentFlag.AlignHCenter)
-        layout.addLayout(buttons)
-        layout.addStretch(2)
-        return box
+    def _request_reload(self) -> None:
+        self.reload_requested.emit()
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        """What Tab visits here, in order: search, the three filters, then the
+        list - or, with nothing listed, the empty state's buttons."""
+        stops = [widget for widget in (self.search, self.track_filter,
+                                       self.car_filter, self.type_filter, self.tree)
+                 if widget.isVisibleTo(self)]
+        return stops + self.placeholder.tab_stops()
+
+    def focus_target(self) -> QtWidgets.QWidget:
+        """Where "go to Sessões" lands: the list when it has rows, the search
+        when it has none to show, the empty state's first button otherwise."""
+        if self.tree.isVisibleTo(self):
+            return self.tree
+        if self.search.isVisibleTo(self):
+            return self.search
+        buttons = self.placeholder.buttons
+        return buttons[0] if buttons else self.placeholder
 
     # -- population --------------------------------------------------------
 
@@ -296,9 +302,11 @@ class SessionBrowser(QtWidgets.QWidget):
         """
         try:
             sessions, laps_by_session = self._catalog.list_sessions()
+            self.catalog_unreadable = False
         except Exception as exc:  # noqa: BLE001 - an unreadable catalog is survivable
             logger.error("Could not read the catalog: %s", exc)
             sessions, laps_by_session = [], {}
+            self.catalog_unreadable = True
 
         self._sessions = list(sessions)
         self._laps = {key: list(value) for key, value in laps_by_session.items()}
@@ -426,14 +434,26 @@ class SessionBrowser(QtWidgets.QWidget):
         )
         if has_rows:
             return
-        empty_catalog = total == 0
-        self.placeholder_title.setText(
-            strings.BROWSER_EMPTY_TITLE if empty_catalog else strings.BROWSER_NO_MATCH_TITLE)
-        self.placeholder_hint.setText(
-            strings.BROWSER_EMPTY_HINT if empty_catalog else strings.BROWSER_NO_MATCH_HINT)
-        self.import_button.setVisible(empty_catalog)
-        self.import_folder_button.setVisible(empty_catalog)
-        self.clear_button.setVisible(not empty_catalog)
+        # Buttons stacked, never side by side: the panel is often narrower
+        # than two buttons, and a row of them would set the window's width.
+        if self.catalog_unreadable:
+            state = PanelState(
+                strings.STATE_CATALOG_UNREADABLE_TITLE,
+                strings.STATE_CATALOG_UNREADABLE_HINT,
+                (PanelAction(strings.STATE_RETRY, self._request_reload),),
+            )
+        elif total == 0:
+            state = PanelState(
+                strings.BROWSER_EMPTY_TITLE, strings.BROWSER_EMPTY_HINT,
+                (PanelAction(strings.BROWSER_IMPORT_FILES, self._request_import),
+                 PanelAction(strings.BROWSER_IMPORT_FOLDER, self._request_import_folder)),
+            )
+        else:
+            state = PanelState(
+                strings.BROWSER_NO_MATCH_TITLE, strings.BROWSER_NO_MATCH_HINT,
+                (PanelAction(strings.BROWSER_CLEAR_FILTERS, self.clear_filters),),
+            )
+        self.placeholder.set_state(state)
 
     # -- filtering ---------------------------------------------------------
 
@@ -518,6 +538,15 @@ class SessionBrowser(QtWidgets.QWidget):
         if selection is not None:
             self._current = selection
             self.lap_selected.emit(selection)
+
+    def session_count(self) -> int:
+        """How many sessions the catalog holds, filtered or not."""
+        return len(self._sessions)
+
+    def comparable_count(self, session_id: str) -> int:
+        """How many laps of a session can be compared - what opening it will
+        analyse - from the catalog, without opening the file."""
+        return sum(1 for lap in self._laps.get(session_id, []) if lap.is_comparable)
 
     def current_lap(self) -> LapSelection | None:
         """The lap on screen when its session is the one selected, else None."""

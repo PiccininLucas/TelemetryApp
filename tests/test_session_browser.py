@@ -207,6 +207,11 @@ def test_the_selection_survives_a_filter_that_keeps_its_session(browser):
 # --- empty states --------------------------------------------------------------------
 
 
+def _buttons(browser) -> dict[str, QtWidgets.QPushButton]:
+    """The empty state's buttons, by label."""
+    return {button.text(): button for button in browser.placeholder.buttons}
+
+
 def test_an_empty_catalog_offers_the_import(qt_app):
     browser = SessionBrowser(FakeCatalog(sessions=[], laps={}))
     browser.reload()
@@ -217,9 +222,10 @@ def test_an_empty_catalog_offers_the_import(qt_app):
     assert browser.tree.isHidden() and not browser.placeholder.isHidden()
     assert browser.placeholder_title.text() == strings.BROWSER_EMPTY_TITLE
     assert browser.search.isHidden()       # nothing to search yet
-    assert browser.clear_button.isHidden()
-    browser.import_button.click()
-    browser.import_folder_button.click()
+    buttons = _buttons(browser)
+    assert list(buttons) == [strings.BROWSER_IMPORT_FILES, strings.BROWSER_IMPORT_FOLDER]
+    buttons[strings.BROWSER_IMPORT_FILES].click()
+    buttons[strings.BROWSER_IMPORT_FOLDER].click()
     assert requested == ["files", "folder"]
 
 
@@ -227,22 +233,29 @@ def test_no_match_offers_to_clear_the_filters(browser):
     browser.search.setText("nürburgring")
     assert browser.tree.isHidden()
     assert browser.placeholder_title.text() == strings.BROWSER_NO_MATCH_TITLE
-    assert not browser.clear_button.isHidden()
-    assert browser.import_button.isHidden()
+    buttons = _buttons(browser)
+    assert list(buttons) == [strings.BROWSER_CLEAR_FILTERS]
 
-    browser.clear_button.click()
+    buttons[strings.BROWSER_CLEAR_FILTERS].click()
     assert browser.search.text() == ""
     assert len(_listed(browser)) == 4
 
 
-def test_an_unreadable_catalog_is_an_empty_one(qt_app):
+def test_an_unreadable_catalog_says_so_and_offers_a_retry(qt_app):
+    """Not "nothing imported": that would send the user to import again what
+    is already there. The catalog is unreadable, and trying again may work."""
     class Broken:
         def list_sessions(self):
             raise OSError("disk on fire")
 
     browser = SessionBrowser(Broken())
+    retried = []
+    browser.reload_requested.connect(lambda: retried.append(True))
     assert browser.reload() == 0
-    assert browser.placeholder_title.text() == strings.BROWSER_EMPTY_TITLE
+    assert browser.catalog_unreadable
+    assert browser.placeholder_title.text() == strings.STATE_CATALOG_UNREADABLE_TITLE
+    _buttons(browser)[strings.STATE_RETRY].click()
+    assert retried == [True]
 
 
 # --- choosing ----------------------------------------------------------------------------

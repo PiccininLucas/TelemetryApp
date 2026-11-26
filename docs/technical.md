@@ -84,6 +84,9 @@ All scripts put the project root on `sys.path` themselves and run headless
 | `import_session.py` | Import files/folders into the catalog; `--show`, `--clear-cache` |
 | `export_session.py` | PNG + two CSV dialects + PDF for one lap, without the GUI |
 | `make_demo_dataset.py` | Produce the anonymised demo file (never modifies the source) |
+| `make_long_session.py` | A session N times as long, made of a recorded one (the demo by default) played back to back, `GPS Time` and event `ts` shifted so the clock stays continuous. For timing what grows with the session |
+| `bench_open_lap.py` | Time `MainWindow.show_lap` stage by stage (open, lap, session, compose, draw, the "opening" notice) on the demo and on a long session, in a throwaway data directory |
+| `bench_charts.py` | Time the trace stack (load, paint, cursor, pan) on a Le Mans-sized lap; run before and after touching the charts |
 | `expected_schema.py` | The *hypothesis* the schema report compares against. Imported by nothing in the package (enforced by a test) |
 
 ### Tests
@@ -570,7 +573,10 @@ A summary strip across the top, the traces in the centre, and everything else a
   the card both call it on the same rows, so they cannot disagree.
 - **`CornerDetail`** (`corner_detail.py`) — the corner under the cursor, figures
   labelled in words: this lap, against the reference, against the ideal lap (the
-  section titles are the table's group labels). Picks the corner by nearest
+  section titles are the table's group labels). Compared with the ideal lap
+  (`show_rows(..., against_ideal=True)`), the reference section is hidden, as
+  the table hides that column group - "Sem comparação ativa" would be false;
+  with no comparison at all it stays and says so. Picks the corner by nearest
   apex, the same rule as `CornerTable.select_corner_at`. On the costliest corner
   it shows `costliest_flag` ("▸ A curva que mais custa · 0.262 s a ganhar contra
   a volta ideal", `WARNING`, emphasised; `shows_costliest`), and the gain is
@@ -584,16 +590,21 @@ A summary strip across the top, the traces in the centre, and everything else a
   **measure chips** on the right (`METRICS`: chip text with unit, e.g. "V mín
   (km/h)"; full name with unit for the axis, tooltip and accessible name; the
   plot title carries the unit). The measure survives a change of stint and of
-  lap. The summary has a line of its own and wraps. A stint too short to measure
+  lap. The summary - and, in the same paragraph, the laps left out of the
+  measurement - is one label that wraps: this panel sets the bottom row's
+  minimum height, and a second line cost the window 17 px. A stint too short to measure
   shows the placeholder but keeps the stint chips (`show_report` →
   `_clear_report`); `clear()` hides them too.
 - **`ChipGroup`** (`chip_group.py`) — exclusive chips (`QToolButton`,
   `role="chip"`, in an exclusive `QButtonGroup`): `set_options(labels,
   descriptions, current)`, `current_index`, `set_current_index` (silent),
-  `chosen(index)` for the user's picks only. Keyboard as radio buttons (Qt's
-  own for exclusive groups): Tab stops on the chosen chip, arrows move the
-  choice. Laid out by `FlowLayout`, which wraps instead of widening: its minimum
-  width is the widest chip, its height follows its width.
+  `chosen(index)` for the user's picks only, `current_chip()` (the Tab stop).
+  Keyboard as radio buttons: Tab stops on the chosen chip (Qt's rule for
+  exclusive groups), and the arrows move the choice **in order** - Right/Down
+  next, Left/Up previous - through the group's own event filter: Qt's arrow
+  handling goes by screen position, and once the row wraps Right found nothing
+  to its right. Laid out by `FlowLayout`, which wraps instead of widening: its
+  minimum width is the widest chip, its height follows its width.
 - **Corner numbers** — the map (`TrackMap.set_corner_labels`) and the traces show
   the short form of a corner's label (`_short_label`: "T6 Hairpin" → "T6"; a user's
   own name or a detector "C4" stays whole).
@@ -626,45 +637,138 @@ holds that. The work it used to do lives beside it:
 | `lap_view.py` | `compose(sessions, selection, mode, pinned) → LapView`: the benchmark choice and its refusals, delta, ideal lap, corner rows, stint, map and g-g figures, header summary and status line, all as plain values. No widgets; testable without a window. `LapView.figures` is `None` when the lap cannot be analysed. |
 | `window_actions.py` | `WindowActions` (`window.commands`): every `QAction`, the menus, the main toolbar. Parameterised choices are typed signals (`comparison_chosen`, `axis_chosen`, `channel_toggled`, `map_colour_chosen`); `offer_*` / `allow_time_axis` keep the actions honest. |
 | `exporting.py` | `LapExporter` (`window.exporter`): the four exports sharing one dialog/suffix/dialect/error path, reporting through its `status` signal; `suggested_name`, `report_context(CurrentView)`. |
-| `import_worker.py` | `ImportWorker` (the work) and `ImportRunner` (`window.importer`: one run at a time on a `QThread`, `busy_changed`, `stop()` on close). |
+| `import_worker.py` | `ImportWorker` (the work), `ImportRunner` (`window.importer`: one run at a time on a `QThread`, `busy_changed`, `file_started` before each file and `progress` after, `cancel()` that does not wait, `stop()` that does, on close; `last_outcome`), `ImportOutcome`/`ImportFailure` (counts, cached, failures with a user's cause and a developer's detail, cancelled, skipped), `summary_parts`, and `ImportProgress`, the strip in the status bar. |
 | `status_line.py` | `StatusLine` (below). |
 | `notice_banner.py` | `NoticeBanner` (below). |
+| `panel_state.py` | `EmptyState` (title, hint, stacked buttons; the panel-empty component every panel uses), `PanelState`, `PanelAction`. |
+| `focus_ring.py` | `FocusRing`: a frame laid over a table, list, the traces or the card while it has the focus, taking no room. |
+| `table_filling.py` | `filling(table)`: content-sized columns measured once after a fill instead of once per cell. |
 
 **Status line.** A *resting line* describes the lap on screen (`rest`); a
 *notice* — exported, pinned, layout restored — interrupts it for 6 s (`notify`)
 and the resting line comes back, so the bar never keeps describing something that
 is gone. Progress that will end with its own message is `notify(..., sticky=True)`.
 The analysis time sits apart as a permanent, muted label on the right
-(`set_timing`), not in the lap's line.
+(`set_timing`), not in the lap's line. Beside it, while an import runs, the
+**import strip** (`import_progress`): "Importando 2 de 5: <name>" (the lead
+whole, the name elided in the middle, fixed width so it never widens the
+window), a determinate bar of files done, and a chip-sized **Cancelar** that
+asks once. The run ends with a summary notice ("Importação concluída: 2
+importada(s), 1 já no catálogo, 1 com falha.") and, for failures, a dialog with
+one line per file and its cause, the exceptions behind "Mostrar detalhes".
+`QStatusBar` sizes its line on its permanent widgets **shown or not**, so the
+strip is polished at construction and its button capped at 20 px: the line is
+25 px (it was 22) whether or not an import runs, and the window never jumps.
 
 **Notice banner.** One note per line (bulleted when there are several), two
 severities — `WARNING` (amber: drawn, with a caveat) and `ERROR` (red: nothing to
 trust, e.g. the session file cannot be opened) — styled by the theme through the
 frame's `severity` property, and a dismiss button that hides it until the next lap
-brings notes of its own.
+brings notes of its own. `show_notes(..., detail=)` keeps the technical detail
+(path, library message) off the sentence: it is the body's tooltip and the
+banner's accessible description.
+
+**Panel states.** Every panel says why it has nothing to draw with the shared
+`EmptyState` - a title (why), a hint (what to do next), optional stacked
+buttons - in the text and muted colours (never the 3:1 disabled grey). Its size
+policy is ignored, so a long hint in a short dock is clipped rather than
+growing the window. Each panel has `show_state(PanelState)`, `clear()` for its
+own "nothing open" words, and, where it applies, `show_unavailable()` for data
+the lap lacks (no GPS, no accelerations, a stint too short). The window drives
+them with `_show_everywhere(Showing.NOTHING | OPENING | FAILED | UNDRAWABLE)`:
+the centre gets the full explanation and next step (and, with an empty catalog,
+the import button), the other panels a title and a pointer to it; on an
+undrawable lap the lap list stays, as the way out. The session browser's empty
+states are the same component, plus "O catálogo não pôde ser lido" with
+**Tentar de novo** (`reload_requested`) - an unreadable catalog used to read as
+an empty one. Export actions are disabled while nothing is drawn
+(`set_export_enabled`). The inventory, per dock, is on the etapa 6 page.
+
+**Keyboard and focus.** Tab follows the default layout's reading order
+(`MainWindow.tab_stops`, through a `focusNextPrevChild` override): search,
+filters, session list, lap list, the banner's dismiss button, channel chips,
+the traces, the corner table, the card, stint and measure chips (one stop per
+chip row, on the chosen chip), the consistency table, and the import's cancel
+button. Each panel lists its own stops (`tab_stops()`, `focus_target()`); only
+visible, enabled widgets in this window count, so a floating dock keeps Qt's
+order inside it. Tables do not take Tab cell by cell (`setTabKeyNavigation(False)`).
+The map, the g-g diagram, the consistency plot, the header and the scroll
+strips are not stops: they answer no key. **Exibir ▸ Ir para o painel**
+(`commands.go_to`, `PANEL_SHORTCUTS`) - Ctrl+1 sessions, Ctrl+2 laps, Ctrl+3
+traces, Ctrl+4 corners, Ctrl+5 card, Ctrl+6 consistency - reopens and raises
+the dock and focuses inside it (`focus_panel`). The traces take the keyboard
+as one stop (`chart.plots`, a frame the rows hand their focus to): arrows move
+the cursor 10 m (Shift 100 m), Page Up/Down jump between apexes, Home/End to
+the lap's ends (`chart_panel.step_cursor`), through `cursor_moved`, so every
+panel follows. In the corner table F2 renames the current row's corner from any
+cell and Enter zooms (`CornerTable.eventFilter`). Menus hold one mnemonic
+letter per item (a shared letter only cycles); a test holds it. The window
+starts with the focus on the session list, or on the empty catalog's import
+button.
+
+**Focus ring.** `theme.FOCUS` - the text colour, 15:1 on a panel and 11.7:1 on
+a chosen chip's tint - `FOCUS_WIDTH` 2 px. Never the accent, which already
+means "chosen": a chosen chip has the accent's 1 px outline and tint, a focused
+one the light 2 px ring, and both show when both are true. Buttons, chips,
+fields, combos and tabs draw it in the style sheet, trading a pixel of padding
+for the extra pixel of border so they keep their size. Tables, lists, the
+traces and the card get a `FocusRing` laid over them instead (`QFrame#focus_ring`):
+a border reserved on every table cost the window 19 px of minimum height.
+
+**Accessible names.** Every widget the keyboard reaches has one (a test walks
+them all, exceptions listed and empty); docks, tables, the traces and each
+row, the map, the g-g diagram, the consistency plot, the card and the header
+are named, with a description where the name does not say how to use it (the
+traces' and the corner table's keys). The header's and the card's descriptions
+are rewritten with what they show (`SessionHeader.spoken`). Texts are
+`strings.A11Y_*`.
 
 ### State objects (`session_state.py`; `ImportWorker`/`ImportRunner` in `import_worker.py`)
 
 - **`SessionPool`** — LRU of at most **2** open `Session`s (enough for a
   comparison against a pinned lap from another file). Evicting closes the DuckDB
-  connection.
+  connection. `peek(session_id)` says whether one is open without opening it
+  or counting a use - what `lap_view.is_ready` asks.
 - **`OpenSession`** — one session + a per-lap `LapAnalysis` cache + a lazily built
   `SessionAnalysis` + the track's `corner_references` from the catalog.
 - **`CurrentView`** — what is on screen right now (selection, primary, benchmark,
   delta, ideal, corner rows, consistency). **Exports read from this**, never
   recompute, so a file always matches what the user was looking at.
 - **`ImportWorker`** — imports files on a `QThread` with its own catalog
-  connection; emits `progress` and `finished`. **`ImportRunner`** owns the thread:
-  refuses a second run, emits `busy_changed`, and `stop()` lets the current file
-  finish. Everything else in the window still runs on the interface thread.
+  connection; emits `file_started` before each file, `progress` after it,
+  `outcome` (an `ImportOutcome`) and then `finished(imported, failures)`, the
+  failures as "file: cause" lines. **`ImportRunner`** owns the thread: refuses
+  a second run, emits `busy_changed`, keeps `last_outcome`; `cancel()` asks the
+  run to stop after the file in hand without waiting (the window's Cancelar),
+  `stop()` does the same and waits (on close). Everything else in the window
+  still runs on the interface thread.
 - **`ComparisonMode`** — `NONE`, `SESSION_BEST` (default), `PINNED`, `IDEAL`.
 
 ### Interaction flow
 
 `SessionBrowser.lap_selected(LapSelection)` → `MainWindow.show_lap` →
-`lap_view.compose` (open session → `analysis_for(lap)` → `session_analysis()` →
-choose benchmark → `pipeline.delta_*` → figures) → `MainWindow._show` hands each
-panel its part → notices → resting status line; timing on the right.
+(`lap_view.is_ready` false: `_show_opening`, every panel "Abrindo a sessão…",
+painted with `repaint()` before the work) → `lap_view.compose` (open session →
+`analysis_for(lap)` → `session_analysis()` → choose benchmark →
+`pipeline.delta_*` → figures) → `MainWindow._show` hands each panel its part →
+notices → resting status line; timing on the right. Redrawing the lap already
+on screen (another comparison, a renamed corner) puts the cursor back where it
+was. A `TelemetryError` goes to `_fail` (red banner with the cause, every
+panel pointing at it); any other exception does too, and is then re-raised for
+the log.
+
+**Synchronous on purpose (etapa 6).** `show_lap` stays on the interface thread.
+Measured with `scripts/bench_open_lap.py` (Windows platform, median): the first
+lap of a session opens in 0.44 s on the demo (5 comparable laps) and 0.55 s on
+35 laps, of which opening and analysing - what a worker could take - is 0.17 /
+0.39 s; another lap of the same session takes 0.23 s, all of it drawing, which
+must stay on this thread anyway. Before etapa 6 the drawing alone was 0.69 /
+0.84 s: `QTableWidget.setItem` re-measured content-sized columns on every cell
+(~200 ms for the corner table; `table_filling.filling`) and the chart rebuilt
+its apex markers on all six rows three times per lap (now visible rows only,
+unchanged seams skipped). The opening state is shown only when a file has to be
+opened: a corner rename re-stitches in ~20 ms and keeps the tables, and the
+keyboard, where they are.
 
 **One cursor for the whole window:** `chart.cursor_moved`, `track_map.distance_picked`,
 `corner_table.corner_selected` and `consistency.corner_selected` all feed
@@ -725,6 +829,16 @@ literal and no `setStyleSheet`**. The print palette in `infrastructure/export/`
   because nobody drove it.
 - Dimmed (not hidden): partial/invalidated/pit laps in the lap list, and sessions
   with no comparable lap in the browser.
+- **An error says what happened, why, and what to do** (`strings.ERR_*`,
+  `EXPORT_CAUSE_*`, `IMPORT_CAUSE_*`; a test holds two sentences and no
+  `{path}`/`{detail}` in each). The technical part travels in
+  `TelemetryError.detail` to the log, the banner's tooltip and the dialogs'
+  "Mostrar detalhes". DuckDB says "IO Error" for everything, so
+  `duckdb_reader.open_failure_message` reads its words for the cause: in use by
+  another program (the game recording), not a database, cut short. A
+  `duckdb.Error` raised after the file opened is converted the same way in
+  `load_session`. Export failures: `exporting.failure_cause` (permission or
+  file open elsewhere, disk full, folder gone, unexpected).
 
 ### Other UI facts
 
@@ -960,11 +1074,17 @@ alone); CI also runs on `windows-latest`.
 
 ### Still open
 
-- **Session analysis is still synchronous on first lap view.** Only import moved
-  to a worker. `show_lap` analyses every comparable lap of the session before
-  drawing the first time (P2 made that cheaper, not asynchronous). A DuckDB
-  connection must not be shared across threads, so doing it right means giving
-  the worker its own `Session`, or analysing from a snapshot of the arrays.
+- **Session analysis is still synchronous on first lap view - now by decision
+  (etapa 6).** `show_lap` analyses every comparable lap of the session before
+  drawing it the first time, and the panels say so, painted, before it starts.
+  Measured (`scripts/bench_open_lap.py`, Windows): the first lap opens in
+  0.44 s on the demo, 0.55 s on 35 laps and **1.43 s on 105 laps** (75
+  comparable; opening and analysing 1.27 s of it, ~11 ms per comparable Fuji
+  lap); laps of Le Mans cost about three times Fuji's. Past about a second -
+  long races, Le Mans - a worker pays: it must open its own `Session` (a DuckDB
+  connection must not be shared across threads) or analyse from a snapshot of
+  the arrays, hand back plain `LapView` values, and drop results for a lap no
+  longer asked for. Drawing stays on the interface thread either way (~0.2 s).
 - **Unused but tested utilities, kept deliberately:**
   `consistency.estimate_time_lost_from_speed` (fallback branch only),
   `resample.align_to_common_grid` / `resample_channels`,
@@ -987,6 +1107,9 @@ alone); CI also runs on `windows-latest`.
   Windows and failed one pixel test on Ubuntu, the only runner whose offscreen
   platform has fonts; see the cache note in section 9. Text-dependent pixel
   tests have to allow for that.
+- **Qt's own texts are English** ("Show Details…", "OK", the file dialogs): no
+  Qt translation is loaded. Loading `qtbase_pt_BR` at startup touches
+  `main.py` and the packaging, and was left out of etapa 6.
 
 ---
 

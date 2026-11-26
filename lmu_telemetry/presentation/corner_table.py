@@ -37,7 +37,10 @@ from lmu_telemetry.application.pipeline import (
     CornerRow, CostBasis, CostliestCorner, costliest_corner,
 )
 from lmu_telemetry.presentation import theme
+from lmu_telemetry.presentation.focus_ring import FocusRing
 from lmu_telemetry.presentation.grouped_header import ColumnGroup, GroupedHeader
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
+from lmu_telemetry.presentation.table_filling import filling
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.formatting import (
     MISSING, format_distance, format_gap, format_seconds, format_speed,
@@ -172,11 +175,16 @@ class CornerTable(QtWidgets.QWidget):
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.itemDoubleClicked.connect(self._on_double_clicked)
+        self.table.setAccessibleName(strings.A11Y_CORNERS_TABLE)
+        self.table.setAccessibleDescription(strings.A11Y_CORNERS_TABLE_DESC)
+        # Tab leaves the table and the arrows move within it; F2 renames and
+        # Enter zooms, the keyboard's double-click (see `eventFilter`).
+        self.table.setTabKeyNavigation(False)
+        self.table.installEventFilter(self)
+        FocusRing(self.table)
         layout.addWidget(self.table, stretch=1)
 
-        self.placeholder = QtWidgets.QLabel(strings.CORNERS_EMPTY)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.placeholder = EmptyState()
         layout.addWidget(self.placeholder, stretch=1)
 
         self.clear()
@@ -200,16 +208,23 @@ class CornerTable(QtWidgets.QWidget):
         """
         self._rows = list(rows)
         if not self._rows:
-            self.clear()
+            self.show_state(PanelState(strings.CORNERS_EMPTY_TITLE,
+                                       strings.CORNERS_EMPTY_HINT))
             self.ideal_summary.setText(ideal_summary)
             return
 
         # Suppressed while filling, or every cell written counts as an edit and
-        # fires a rename for a name the user never typed.
+        # fires a rename for a name the user never typed. The old selection
+        # goes too: it was a row of another lap, and the window puts the
+        # cursor back itself when the lap is the same.
         self._loading = True
+        blocked = self.table.blockSignals(True)
         try:
-            self._fill(self._rows)
+            self.table.clearSelection()
+            with filling(self.table):
+                self._fill(self._rows)
         finally:
+            self.table.blockSignals(blocked)
             self._loading = False
 
         for key in COMPARISON_COLUMNS:
@@ -227,6 +242,12 @@ class CornerTable(QtWidgets.QWidget):
         return self._costliest
 
     def clear(self) -> None:
+        """No lap open."""
+        self.show_state(PanelState(strings.STATE_NO_LAP_TITLE,
+                                   strings.STATE_NO_LAP_CORNERS_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """No corners to list, and why."""
         self._rows = []
         self._costliest = None
         self._loading = True
@@ -236,7 +257,14 @@ class CornerTable(QtWidgets.QWidget):
             self._loading = False
         self.ideal_summary.clear()
         self.table.hide()
+        self.placeholder.set_state(state)
         self.placeholder.show()
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        return [self.table] if self.table.isVisibleTo(self) else self.placeholder.tab_stops()
+
+    def focus_target(self) -> QtWidgets.QWidget:
+        return self.table if self.table.isVisibleTo(self) else self.placeholder
 
     def _fill(self, rows: list[CornerRow]) -> None:
         self.table.setRowCount(len(rows))
@@ -323,6 +351,27 @@ class CornerTable(QtWidgets.QWidget):
         self.table.setItem(row, _INDEX_OF[key], item)
 
     # -- interaction -------------------------------------------------------
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        """The keyboard's ways to rename and zoom.
+
+        F2 renames the corner of the current row whichever of its cells has
+        the keyboard - only the name is editable, and landing on a figure must
+        not make F2 do nothing. Enter zooms the traces onto the corner, as a
+        double click does.
+        """
+        if (watched is self.table and event.type() == QtCore.QEvent.Type.KeyPress
+                and self.table.state() != QtWidgets.QAbstractItemView.State.EditingState):
+            row = self.table.currentRow()
+            if 0 <= row < len(self._rows):
+                if event.key() == QtCore.Qt.Key.Key_F2:
+                    self.table.editItem(self.table.item(row, _INDEX_OF[COLUMN_NAME]))
+                    return True
+                if event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter):
+                    corner = self._rows[row].corner
+                    self.corner_zoomed.emit(corner.start_distance_m, corner.end_distance_m)
+                    return True
+        return super().eventFilter(watched, event)
 
     def _on_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
         if self._loading or item.column() != _INDEX_OF[COLUMN_NAME]:

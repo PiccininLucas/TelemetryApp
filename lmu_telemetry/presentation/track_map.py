@@ -42,6 +42,7 @@ from PySide6 import QtCore, QtWidgets
 
 from lmu_telemetry.presentation import plotting, theme
 from lmu_telemetry.presentation.chart_widgets import LineKey, LineStyle
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
 from lmu_telemetry.shared import strings
 
 
@@ -121,6 +122,10 @@ class TrackMap(QtWidgets.QWidget):
 
 
         self.plot = plotting.make_plot(axes=False)
+        # It follows the window's cursor and answers no key, so it is not a
+        # stop on the way through the window.
+        self.plot.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.plot.setAccessibleName(strings.A11Y_MAP)
         # A circuit stretched to fill the panel is not a circuit.
         self.plot.setAspectLocked(True)
         layout.addWidget(self.plot, stretch=1)
@@ -171,10 +176,7 @@ class TrackMap(QtWidgets.QWidget):
         self.caption.setWordWrap(True)
         layout.addWidget(self.caption)
 
-        self.placeholder = QtWidgets.QLabel(strings.MAP_NO_DATA)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.placeholder.setWordWrap(True)
+        self.placeholder = EmptyState()
         layout.addWidget(self.placeholder, stretch=1)
 
         self.plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
@@ -277,6 +279,16 @@ class TrackMap(QtWidgets.QWidget):
         self._integrated.setVisible(visible)
 
     def clear(self) -> None:
+        """No lap open."""
+        self.show_state(PanelState(strings.STATE_NO_LAP_TITLE,
+                                   strings.STATE_NO_LAP_MAP_HINT))
+
+    def show_unavailable(self) -> None:
+        """A lap is open but has no GPS path to draw."""
+        self.show_state(PanelState(strings.MAP_NO_GPS_TITLE, strings.MAP_NO_GPS_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """No path, and why."""
         self._x = self._y = self._grid_m = None
         self._classes = {}
         self._clear_runs()
@@ -288,6 +300,7 @@ class TrackMap(QtWidgets.QWidget):
         self.plot.hide()
         self.legend.hide()
         self.caption.hide()
+        self.placeholder.set_state(state)
         self.placeholder.show()
 
     @property

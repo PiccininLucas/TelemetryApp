@@ -8,6 +8,7 @@ when they asked for it.
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Callable
 from pathlib import Path
 
@@ -112,14 +113,46 @@ class LapExporter(QtCore.QObject):
             render(view, path, excel)
         except Exception as exc:  # noqa: BLE001 - a failed save is survivable
             logger.exception("Export to %s failed", path)
-            message = strings.ERR_EXPORT_FAILED.format(detail=exc)
-            self.status.emit(message)
-            QtWidgets.QMessageBox.warning(self._parent, title, message)
-            return
+            failure = exc
+        else:
+            failure = None
         finally:
+            # Before the dialog: a wait cursor over a question looks hung.
             QtWidgets.QApplication.restoreOverrideCursor()
 
+        if failure is not None:
+            message = strings.ERR_EXPORT_FAILED.format(
+                name=path.name, cause=failure_cause(failure))
+            self.status.emit(message)
+            show_failure(self._parent, title, message,
+                         f"{path}\n{type(failure).__name__}: {failure}")
+            return
+
         self.status.emit(strings.STATUS_EXPORTED.format(path=path))
+
+
+def failure_cause(exc: BaseException) -> str:
+    """Why a file could not be written, and what to do, for the user.
+
+    The causes a user can act on are told apart; anything else is "unexpected",
+    with the exception kept for the dialog's details and the log.
+    """
+    if isinstance(exc, PermissionError):
+        return strings.EXPORT_CAUSE_PERMISSION
+    if isinstance(exc, FileNotFoundError):
+        return strings.EXPORT_CAUSE_NO_FOLDER
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return strings.EXPORT_CAUSE_DISK_FULL
+    return strings.EXPORT_CAUSE_UNEXPECTED
+
+
+def show_failure(parent: QtWidgets.QWidget, title: str, message: str, detail: str) -> None:
+    """A warning with the sentence in front and the technical detail behind
+    "Mostrar detalhes", out of the way but there to copy into a bug report."""
+    box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning, title, message,
+                                QtWidgets.QMessageBox.StandardButton.Ok, parent)
+    box.setDetailedText(detail)
+    box.exec()
 
 
 def suggested_name(selection: LapSelection, suffix: str) -> str:

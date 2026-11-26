@@ -11,7 +11,17 @@ from __future__ import annotations
 
 
 class TelemetryError(Exception):
-    """Base class for every error raised by this application."""
+    """Base class for every error raised by this application.
+
+    The message is what the user reads: what happened, why, and what to do.
+    `detail` keeps what a developer needs - the path, the library's own words -
+    out of that sentence; the interface shows it on demand (a tooltip) and the
+    log records it.
+    """
+
+    def __init__(self, message: str = "", *, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
 
 
 class SessionFileError(TelemetryError):

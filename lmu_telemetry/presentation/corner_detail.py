@@ -25,6 +25,8 @@ from lmu_telemetry.application.pipeline import (
 )
 from lmu_telemetry.presentation import theme
 from lmu_telemetry.presentation.corner_table import coasting_tone, costliest_cost
+from lmu_telemetry.presentation.focus_ring import FocusRing
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.formatting import (
     MISSING, format_distance, format_gap, format_seconds, format_speed,
@@ -39,6 +41,7 @@ class CornerDetail(QtWidgets.QWidget):
         self._rows: list[CornerRow] = []
         self._costliest: CostliestCorner | None = None
         self._comparing = False
+        self._against_ideal = False
         self._has_ideal = False
         self._shown: int | None = None
         self._build()
@@ -59,6 +62,11 @@ class CornerDetail(QtWidgets.QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # A stop on the way through the window: sixteen figures overflow the
+        # bottom row, and the arrow keys scroll them into view.
+        self.scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        self.scroll.setAccessibleName(strings.A11Y_DETAIL)
+        FocusRing(self.scroll)
         frame.addWidget(self.scroll)
 
         outer = QtWidgets.QVBoxLayout(content)
@@ -100,7 +108,8 @@ class CornerDetail(QtWidgets.QWidget):
             ("coasting", strings.DETAIL_COASTING),
         ]))
 
-        body.addWidget(_section(strings.DETAIL_SECTION_REFERENCE))
+        self.reference_section = _section(strings.DETAIL_SECTION_REFERENCE)
+        body.addWidget(self.reference_section)
         self.not_comparing = QtWidgets.QLabel(strings.DETAIL_NOT_COMPARING)
         self.not_comparing.setProperty("role", "placeholder")
         body.addWidget(self.not_comparing)
@@ -121,10 +130,7 @@ class CornerDetail(QtWidgets.QWidget):
         body.addWidget(self.ideal_form)
         outer.addStretch(1)
 
-        self.placeholder = QtWidgets.QLabel(strings.DETAIL_EMPTY)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.placeholder.setWordWrap(True)
+        self.placeholder = EmptyState()
         outer.addWidget(self.placeholder, stretch=1)
 
     def _form(self, fields: list[tuple[str, str]]) -> QtWidgets.QFormLayout:
@@ -152,16 +158,30 @@ class CornerDetail(QtWidgets.QWidget):
         *,
         comparing: bool,
         has_ideal: bool,
+        against_ideal: bool = False,
     ) -> None:
         """Take the corners of the lap on screen. Shows the first until the
-        cursor picks another, so the card is never blank beside a full table."""
+        cursor picks another, so the card is never blank beside a full table.
+
+        Args:
+            comparing: Compared against a real lap: the "against the
+                reference" section has figures.
+            has_ideal: The session has an ideal lap: the "against the ideal
+                lap" section has figures.
+            against_ideal: The comparison chosen *is* the ideal lap. The card
+                then drops the reference section, as the table drops that
+                column group: "no comparison" would be false, and what each
+                corner gives away to the ideal lap is in the section below.
+        """
         self._rows = list(rows)
         self._costliest = costliest_corner(self._rows)
         self._comparing = comparing
+        self._against_ideal = against_ideal and not comparing
         self._has_ideal = has_ideal
         self._shown = None
         if not self._rows:
-            self.clear()
+            self.show_state(PanelState(strings.CORNERS_EMPTY_TITLE,
+                                       strings.CORNERS_EMPTY_HINT))
             return
         self._show(0)
 
@@ -228,7 +248,8 @@ class CornerDetail(QtWidgets.QWidget):
             tone=coasting_tone(corner.coasting_time_s),
         )
 
-        self.not_comparing.setVisible(not self._comparing)
+        self.reference_section.setVisible(not self._against_ideal)
+        self.not_comparing.setVisible(not self._comparing and not self._against_ideal)
         self.reference_form.setVisible(self._comparing)
         if self._comparing:
             self._set(
@@ -259,6 +280,8 @@ class CornerDetail(QtWidgets.QWidget):
         self.placeholder.hide()
         for widget in (self.title, self.subtitle, self.body):
             widget.show()
+        self.scroll.setAccessibleDescription(strings.A11Y_DETAIL_DESC.format(
+            title=self.title.text(), subtitle=self.subtitle.text()))
 
     def _set(self, key: str, text: str, *, tone: theme.Tone | None = None) -> None:
         label = self.values[key]
@@ -266,12 +289,26 @@ class CornerDetail(QtWidgets.QWidget):
         theme.set_tone(label, tone)
 
     def clear(self) -> None:
+        """No lap open."""
+        self.show_state(PanelState(strings.STATE_NO_LAP_DETAIL_TITLE,
+                                   strings.STATE_NO_LAP_DETAIL_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """No corner to show, and why."""
         self._rows = []
         self._costliest = None
         self._shown = None
         for widget in (self.title, self.subtitle, self.costliest_flag, self.body):
             widget.hide()
+        self.placeholder.set_state(state)
         self.placeholder.show()
+        self.scroll.setAccessibleDescription(state.title)
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        return [self.scroll]
+
+    def focus_target(self) -> QtWidgets.QWidget:
+        return self.scroll
 
 
 def _section(text: str) -> QtWidgets.QLabel:

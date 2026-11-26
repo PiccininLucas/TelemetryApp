@@ -1181,9 +1181,11 @@ def test_consistency_words_the_exclusions(qt_app):
     panel = ConsistencyPanel()
     panel.show_report(make_report(excluded=True), [2, 3, 4, 8, 9])
 
-    text = panel.excluded.text()
+    # In the summary's paragraph, after the stint's figures.
+    text = panel.summary.text()
     assert "11" in text and "+3.599" in text
-    assert panel.excluded.isVisibleTo(panel)
+    assert text.index(strings.CONSISTENCY_EXCLUDED.split("{")[0]) > 0
+    assert panel.summary.isVisibleTo(panel)
 
 
 def test_consistency_needs_enough_laps(qt_app):

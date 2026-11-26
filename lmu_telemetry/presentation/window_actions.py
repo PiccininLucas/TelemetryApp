@@ -19,6 +19,19 @@ from lmu_telemetry.presentation.session_state import ComparisonMode
 from lmu_telemetry.presentation.track_map import MapColour
 from lmu_telemetry.shared import strings
 
+#: Exibir ▸ Ir para o painel: the panels the keyboard works in, in the
+#: window's reading order - left column, centre, bottom row - each with the
+#: shortcut that takes the focus there. The map and the g-g diagram follow the
+#: cursor and answer no key, so they have none.
+PANEL_SHORTCUTS: tuple[tuple[str, str, str], ...] = (
+    ("sessions", strings.GO_TO_SESSIONS, "Ctrl+1"),
+    ("laps", strings.GO_TO_LAPS, "Ctrl+2"),
+    ("chart", strings.GO_TO_CHART, "Ctrl+3"),
+    ("corners", strings.GO_TO_CORNERS, "Ctrl+4"),
+    ("detail", strings.GO_TO_DETAIL, "Ctrl+5"),
+    ("consistency", strings.GO_TO_CONSISTENCY, "Ctrl+6"),
+)
+
 #: Comparison modes in menu and toolbar order.
 COMPARISON_MODES = (
     ComparisonMode.NONE, ComparisonMode.SESSION_BEST,
@@ -111,6 +124,12 @@ class WindowActions(QtCore.QObject):
             self.comparison[mode] = action
         self.pin = self._action(strings.ACTION_PIN_REFERENCE, QtGui.QKeySequence("Ctrl+R"))
 
+        # -- View: go to a panel
+        self.go_to: dict[str, QtGui.QAction] = {
+            key: self._action(label, QtGui.QKeySequence(shortcut))
+            for key, label, shortcut in PANEL_SHORTCUTS
+        }
+
         self._short_labels()
 
     # -- building ----------------------------------------------------------
@@ -167,6 +186,7 @@ class WindowActions(QtCore.QObject):
 
         view_menu = menu_bar.addMenu(strings.MENU_VIEW)
         view_menu.addAction(self.find_session)
+        view_menu.addMenu(strings.MENU_GO_TO).addActions(list(self.go_to.values()))
         view_menu.addSeparator()
         view_menu.addActions([self.axis_distance, self.axis_time])
         view_menu.addSeparator()
@@ -219,6 +239,12 @@ class WindowActions(QtCore.QObject):
 
     def set_import_enabled(self, enabled: bool) -> None:
         for action in self.import_actions:
+            action.setEnabled(enabled)
+
+    def set_export_enabled(self, enabled: bool) -> None:
+        """Export only what is on screen: with no lap drawn there is nothing,
+        and a greyed item says so before the click rather than after."""
+        for action in self.export.values():
             action.setEnabled(enabled)
 
     def show_comparison(self, mode: ComparisonMode) -> None:

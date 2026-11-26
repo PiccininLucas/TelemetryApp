@@ -26,11 +26,20 @@ moved, tabbed together or floated; the arrangement is remembered between runs
 This module only builds and connects. What a lap looks like is worked out in
 `lap_view`, the commands live in `window_actions`, saving files in `exporting`
 and the import thread in `import_worker`.
+
+**States.** Every panel says why it is empty - nothing open, a session opening,
+one that failed, a lap with too little data - with the shared
+`panel_state.EmptyState`; `_show_everywhere` gives each panel its words.
+
+**Keyboard.** Tab follows the reading order of the default layout (left
+column, centre, bottom row; `tab_stops`), not the order widgets happened to be
+built in, and Exibir ▸ Ir para o painel (Ctrl+1 to Ctrl+6) jumps into a panel.
 """
 
 from __future__ import annotations
 
 import time
+from enum import Enum
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -41,12 +50,16 @@ from lmu_telemetry.presentation.chart_panel import ROW_SPECS, AxisMode, ChartSta
 from lmu_telemetry.presentation.consistency_panel import ConsistencyPanel
 from lmu_telemetry.presentation.corner_detail import CornerDetail
 from lmu_telemetry.presentation.corner_table import CornerTable
+from lmu_telemetry.presentation.chip_group import ChipGroup
 from lmu_telemetry.presentation.exporting import LapExporter
 from lmu_telemetry.presentation.gg_panel import FrictionPanel
-from lmu_telemetry.presentation.import_worker import ImportRunner
+from lmu_telemetry.presentation.import_worker import (
+    ImportOutcome, ImportRunner, summary_parts,
+)
 from lmu_telemetry.presentation.lap_list import LapList
 from lmu_telemetry.presentation.lap_view import MapFigure
 from lmu_telemetry.presentation.notice_banner import NoticeBanner, Severity
+from lmu_telemetry.presentation.panel_state import PanelAction, PanelState
 from lmu_telemetry.presentation.session_browser import LapSelection, SessionBrowser
 from lmu_telemetry.presentation.session_header import SessionHeader
 from lmu_telemetry.presentation.session_state import (
@@ -66,6 +79,19 @@ logger = get_logger(__name__)
 LAYOUT_STATE_VERSION = 2
 _SETTING_GEOMETRY = "window/geometry"
 _SETTING_STATE = "window/state"
+
+
+class Showing(Enum):
+    """Why the panels have no lap to draw."""
+
+    #: Nothing chosen yet - or nothing imported at all.
+    NOTHING = "nothing"
+    #: A session is being opened and analysed.
+    OPENING = "opening"
+    #: The chosen session could not be opened.
+    FAILED = "failed"
+    #: The chosen lap has too little data to draw.
+    UNDRAWABLE = "undrawable"
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -95,6 +121,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._connect()
         self._restore_layout()
         self.reload_catalog(select_first=True)
+        # Where the keyboard starts: the session list, or what stands in for
+        # it - the search, or the import button of an empty catalog.
+        self.browser.focus_target().setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
 
     # -- construction ------------------------------------------------------
 
@@ -168,6 +197,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """
         dock = QtWidgets.QDockWidget(title, self)
         dock.setObjectName(name)
+        dock.setAccessibleName(title)
         dock.setWidget(widget)
         return dock
 
@@ -214,16 +244,23 @@ class MainWindow(QtWidgets.QMainWindow):
         commands.comparison_chosen.connect(self.set_comparison_mode)
         commands.pin.triggered.connect(self.pin_current_lap)
         commands.find_session.triggered.connect(self.find_session)
+        for key, action in commands.go_to.items():
+            action.triggered.connect(lambda _checked=False, k=key: self.focus_panel(k))
 
+        progress = self.status.import_progress
         self.importer.busy_changed.connect(
             lambda busy: commands.set_import_enabled(not busy))
-        self.importer.progress.connect(self._on_import_progress)
+        self.importer.file_started.connect(progress.file_started)
+        self.importer.progress.connect(progress.file_done)
         self.importer.finished.connect(self._on_import_finished)
+        progress.cancel_requested.connect(self.importer.cancel)
         self.exporter.status.connect(self.status.notify)
 
         self.browser.lap_selected.connect(self.show_lap)
         self.browser.import_requested.connect(self.import_session)
         self.browser.import_folder_requested.connect(self.import_folder)
+        self.browser.reload_requested.connect(
+            lambda: self.reload_catalog(select_first=True))
         self.lap_list.lap_chosen.connect(self._on_lap_chosen)
         self.corner_table.corner_selected.connect(self._on_cursor_moved)
         self.corner_table.corner_zoomed.connect(self.chart.zoom_to)
@@ -330,8 +367,13 @@ class MainWindow(QtWidgets.QMainWindow):
         n_sessions = self.browser.reload()
         if select_first and n_sessions:
             self.browser.select_default_lap()
-        elif not n_sessions:
-            self.status.rest(strings.BROWSER_EMPTY)
+        if self._current is None and self._selection is None:
+            # Nothing on screen: the panels say what to do first.
+            self._show_everywhere(Showing.NOTHING)
+        if not n_sessions:
+            self.status.rest(
+                strings.STATE_CATALOG_UNREADABLE_TITLE if self.browser.catalog_unreadable
+                else strings.BROWSER_EMPTY)
         if removed:
             self.status.notify(strings.STATUS_SESSIONS_FORGOTTEN.format(n=len(removed)))
 
@@ -363,37 +405,123 @@ class MainWindow(QtWidgets.QMainWindow):
         folder = QtWidgets.QFileDialog.getExistingDirectory(
             self, strings.DIALOG_IMPORT_FOLDER_TITLE
         )
-        if folder:
-            self.import_files(sorted(Path(folder).glob("*.duckdb")))
+        if not folder:
+            return
+        paths = sorted(Path(folder).glob("*.duckdb"))
+        if not paths:
+            # A folder chosen and nothing happening would look like a failure
+            # with no message; say what was expected there.
+            self.status.notify(strings.STATUS_IMPORT_NOTHING)
+            return
+        self.import_files(paths)
 
     def import_files(self, paths: list[Path]) -> None:
-        """Import in the background, keeping the window responsive."""
+        """Import in the background, keeping the window responsive.
+
+        The status bar shows the run - file n of N, a bar, a cancel button -
+        until it ends with a summary.
+        """
         if not paths:
             return
         if not self.importer.start(paths):
             self.status.notify(strings.STATUS_IMPORT_BUSY)
             return
-        self.status.notify(strings.STATUS_IMPORTING, sticky=True)
-
-    def _on_import_progress(self, done: int, total: int, name: str) -> None:
-        self.status.notify(
-            strings.STATUS_IMPORT_PROGRESS.format(done=done, total=total, name=name),
-            sticky=True,
-        )
+        self.status.import_progress.begin(len(paths))
 
     def _on_import_finished(self, imported: int, failures: list) -> None:
+        self.status.import_progress.end()
+        outcome = self.importer.last_outcome or ImportOutcome(
+            total=imported + len(failures), imported=imported)
         self.reload_catalog(select_first=imported > 0)
-        self.status.notify(strings.STATUS_IMPORTED.format(n=imported))
-        if failures:
-            QtWidgets.QMessageBox.warning(
-                self, strings.DIALOG_IMPORT_FAILED_TITLE, "\n".join(failures[:10])
-            )
+        template = (strings.STATUS_IMPORT_CANCELLED if outcome.cancelled
+                    else strings.STATUS_IMPORT_DONE)
+        self.status.notify(template.format(parts=summary_parts(outcome)))
+        if outcome.failures:
+            self._report_import_failures(outcome)
+
+    def _report_import_failures(self, outcome: ImportOutcome) -> None:
+        """One line per file that failed, with why and what to do; the
+        exceptions behind "Mostrar detalhes"."""
+        box = QtWidgets.QMessageBox(
+            QtWidgets.QMessageBox.Icon.Warning, strings.DIALOG_IMPORT_FAILED_TITLE,
+            outcome.aborted or strings.IMPORT_FAILED_SUMMARY.format(
+                n=len(outcome.failures), total=outcome.total),
+            QtWidgets.QMessageBox.StandardButton.Ok, self,
+        )
+        if not outcome.aborted:
+            box.setInformativeText("\n\n".join(f.line() for f in outcome.failures))
+        box.setDetailedText("\n\n".join(
+            f"{failure.name}\n{failure.detail}".strip() for failure in outcome.failures))
+        self._exec_dialog(box)
+
+    def _exec_dialog(self, box: QtWidgets.QMessageBox) -> None:
+        """Run a dialog; separate so tests can answer it."""
+        box.exec()
 
     def find_session(self) -> None:
         """Ctrl+F: to the session search, bringing its panel back if hidden."""
         self.dock_sessions.show()
         self.dock_sessions.raise_()
         self.browser.focus_search()
+
+    # -- keyboard ----------------------------------------------------------
+
+    def _panels(self) -> dict[str, tuple[QtWidgets.QDockWidget | None, QtWidgets.QWidget]]:
+        """The panels the keyboard works in, by `PANEL_SHORTCUTS` key."""
+        return {
+            "sessions": (self.dock_sessions, self.browser),
+            "laps": (self.dock_laps, self.lap_list),
+            "chart": (None, self.chart),
+            "corners": (self.dock_corners, self.corner_table),
+            "detail": (self.dock_detail, self.corner_detail),
+            "consistency": (self.dock_consistency, self.consistency),
+        }
+
+    def focus_panel(self, key: str) -> None:
+        """Exibir ▸ Ir para o painel: into a panel, reopening it if closed and
+        raising it if tabbed behind another."""
+        dock, panel = self._panels()[key]
+        if dock is not None:
+            dock.show()
+            dock.raise_()
+        panel.focus_target().setFocus(QtCore.Qt.FocusReason.ShortcutFocusReason)
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        """Where Tab goes, in the reading order of the default layout: the left
+        column (search, filters, sessions, laps), the centre (the banner's
+        button, channel chips, the traces), the bottom row (corners, the card,
+        stint and measure chips, consistency), and an import's cancel button.
+
+        Each panel lists its own stops; only those on screen, enabled and in
+        this window count - a floating panel keeps Qt's own order inside it.
+        """
+        stops = [
+            *self.browser.tab_stops(), *self.lap_list.tab_stops(),
+            *self.notices.tab_stops(), *self.chart.tab_stops(),
+            *self.corner_table.tab_stops(), *self.corner_detail.tab_stops(),
+            *self.consistency.tab_stops(), *self.status.import_progress.tab_stops(),
+        ]
+        return [widget for widget in stops
+                if widget.isVisible() and widget.isEnabled() and widget.window() is self]
+
+    def focusNextPrevChild(self, next: bool) -> bool:  # noqa: N802, A002 - Qt override
+        """Tab and Shift+Tab through `tab_stops` rather than creation order.
+
+        Qt's own chain follows the order widgets were made, which put the
+        traces last and stops on six plots and three scroll areas that answer
+        no key. A chip row is one stop, landing on its chosen chip.
+        """
+        stops = self.tab_stops()
+        if not stops:
+            return super().focusNextPrevChild(next)
+        index = _stop_index(stops, QtWidgets.QApplication.focusWidget())
+        if index is None:
+            target = stops[0] if next else stops[-1]
+        else:
+            target = stops[(index + (1 if next else -1)) % len(stops)]
+        target.setFocus(QtCore.Qt.FocusReason.TabFocusReason if next
+                        else QtCore.Qt.FocusReason.BacktabFocusReason)
+        return True
 
     # -- comparison --------------------------------------------------------
 
@@ -422,13 +550,17 @@ class MainWindow(QtWidgets.QMainWindow):
     # -- showing a lap -----------------------------------------------------
 
     def show_lap(self, selection: LapSelection) -> None:
-        """Load and draw the chosen lap, with its comparison."""
+        """Load and draw the chosen lap, with its comparison.
+
+        On the interface thread, on purpose (see the etapa 6 page): the first
+        lap of a session waits for the session's analysis, and the panels say
+        so - painted - before that starts, rather than freezing on the last
+        lap's figures. Later laps of the session are ready and skip that.
+        """
         started = time.perf_counter()
         self._selection = selection
-        self.status.notify(
-            strings.STATUS_LOADING.format(name=Path(selection.source_path).name),
-            sticky=True,
-        )
+        if not lap_view.is_ready(self._sessions, selection, self._mode, self._pinned):
+            self._show_opening(selection)
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
             try:
@@ -438,23 +570,108 @@ class MainWindow(QtWidgets.QMainWindow):
             except TelemetryError as exc:
                 self._fail(selection, exc)
                 return
+            except Exception as exc:
+                # A bug, not a bad file - but the panels must not stay on
+                # "Abrindo..." for ever. Say so, then let it reach the log.
+                self._fail(selection, exc)
+                raise
             self._show(view)
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         self.status.set_timing((time.perf_counter() - started) * 1000.0)
 
+    def _show_opening(self, selection: LapSelection) -> None:
+        """Tell every panel the session is being opened, and paint it now.
+
+        `repaint` paints synchronously, so the words are on screen before the
+        analysis takes the thread - not queued behind it.
+        """
+        self._show_everywhere(Showing.OPENING, selection=selection)
+        self.status.notify(strings.STATUS_OPENING.format(
+            name=Path(selection.source_path).name,
+            n=self.browser.comparable_count(selection.session_id),
+        ), sticky=True)
+        self.repaint()
+
+    def _show_everywhere(
+        self, showing: Showing, *, selection: LapSelection | None = None
+    ) -> None:
+        """Every panel without a lap, saying why in its own words.
+
+        The traces - the centre, read first - get the whole explanation and the
+        next step; the other panels a title and a pointer to it.
+        """
+        self._current = None
+        self.commands.set_export_enabled(False)
+        track = selection.track_name if selection is not None else ""
+        if showing is Showing.OPENING:
+            n = 0 if selection is None else self.browser.comparable_count(selection.session_id)
+            centre = PanelState(strings.STATE_OPENING_TITLE,
+                                strings.STATE_OPENING_HINT.format(n=n, track=track))
+            others = PanelState(strings.STATE_OPENING_TITLE)
+            header = strings.HEADER_OPENING.format(track=track)
+            self.notices.clear()
+        elif showing is Showing.FAILED:
+            centre = PanelState(strings.STATE_FAILED_TITLE, strings.STATE_FAILED_CHART_HINT)
+            others = PanelState(strings.STATE_FAILED_TITLE, strings.STATE_FAILED_HINT)
+            header = strings.HEADER_FAILED
+        elif showing is Showing.UNDRAWABLE:
+            centre = PanelState(strings.STATE_UNDRAWABLE_TITLE,
+                                strings.STATE_UNDRAWABLE_CHART_HINT)
+            others = PanelState(strings.STATE_UNDRAWABLE_TITLE, strings.STATE_UNDRAWABLE_HINT)
+            header = strings.HEADER_UNDRAWABLE.format(
+                number=selection.lap_number if selection is not None else "")
+        else:
+            # Each panel's own "nothing open" words; the centre's depends on
+            # whether there is anything to open at all.
+            self.header.clear()
+            self.lap_list.clear()
+            self.corner_table.clear()
+            self.corner_detail.clear()
+            self.consistency.clear()
+            self.track_map.clear()
+            self.friction.clear()
+            if self.browser.session_count() == 0 and not self.browser.catalog_unreadable:
+                self.chart.show_state(PanelState(
+                    strings.STATE_NO_CATALOG_TITLE, strings.STATE_NO_CATALOG_HINT,
+                    (PanelAction(strings.BROWSER_IMPORT_FILES, self.import_session),),
+                ))
+            else:
+                self.chart.clear()
+            return
+
+        self.header.show_message(header)
+        self.chart.show_state(centre)
+        if showing is not Showing.UNDRAWABLE:
+            # Undrawable keeps the lap list: it is the way to a lap that can
+            # be drawn.
+            self.lap_list.show_state(others)
+        for panel in (self.corner_table, self.corner_detail, self.consistency,
+                      self.track_map, self.friction):
+            panel.show_state(others)
+
     def _show(self, view: lap_view.LapView) -> None:
         """Hand each panel its part of the view."""
         figures = view.figures
         if figures is None:
-            self._clear_panels()
+            self._show_everywhere(Showing.UNDRAWABLE, selection=view.selection)
             # The lap list stays: it is how the user gets from a lap that cannot
             # be drawn - a few seconds of partial lap - to one that can.
             self.lap_list.show_laps(list(view.laps), current_index=view.selection.lap_index)
             self.notices.show_notes(view.notes)
-            self.status.rest(strings.CHART_NO_DATA)
+            self.status.rest(strings.STATE_UNDRAWABLE_TITLE)
             return
 
+        # Redrawing the lap on screen - another comparison, a renamed corner -
+        # keeps the cursor where it was; a new lap starts without one.
+        previous = self._current
+        keep_cursor = (
+            self.chart.cursor_distance
+            if previous is not None
+            and previous.selection.session_id == view.selection.session_id
+            and previous.selection.lap_index == view.selection.lap_index
+            else None
+        )
         current = self._current = figures.current
         delta = current.delta
         self.chart.show_laps(
@@ -478,11 +695,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.consistency.show_stints(list(figures.stints),
                                          current_index=figures.stint_index)
         else:
-            self.consistency.clear()
+            self.consistency.show_unavailable()
 
         self._show_track_map(figures.track_map, distances, labels)
         if figures.friction is None:
-            self.friction.clear()
+            self.friction.show_unavailable()
         else:
             friction = figures.friction
             self.friction.show_envelope(
@@ -497,21 +714,25 @@ class MainWindow(QtWidgets.QMainWindow):
         self.corner_detail.show_rows(
             current.corner_rows, comparing=figures.has_benchmark_lap,
             has_ideal=current.ideal is not None,
+            against_ideal=self._mode is ComparisonMode.IDEAL and figures.comparing,
         )
         self.header.show_summary(figures.summary)
 
         self._sync_actions(comparing=figures.comparing)
+        self.commands.set_export_enabled(True)
         self.notices.show_notes(view.notes)
         self.setWindowTitle(strings.WINDOW_TITLE_WITH_SESSION.format(
             track=view.selection.track_name, car=view.selection.car_name or "?"
         ))
         self.status.rest(figures.status)
+        if keep_cursor is not None:
+            self._on_cursor_moved(keep_cursor)
 
     def _show_track_map(
         self, figure: MapFigure | None, distances: list[float], labels: list[str]
     ) -> None:
         if figure is None:
-            self.track_map.clear()
+            self.track_map.show_unavailable()
             self.commands.integrated.setEnabled(False)
             return
 
@@ -548,23 +769,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self.commands.show_axis(AxisMode.DISTANCE)
         self.commands.offer_channels(set(self.chart.available_rows()))
 
-    def _clear_panels(self) -> None:
-        self._current = None
-        self.header.clear()
-        self.lap_list.clear()
-        self.corner_detail.clear()
-        self.chart.clear()
-        self.corner_table.clear()
-        self.consistency.clear()
-        self.track_map.clear()
-        self.friction.clear()
-
     def _fail(self, selection: LapSelection, exc: Exception) -> None:
-        logger.error("Could not open %s: %s", selection.source_path, exc)
-        self._clear_panels()
+        """The session did not open: the red banner says why and what to do,
+        every panel points at it, and the detail is logged and on the banner's
+        tooltip."""
+        detail = getattr(exc, "detail", "") or f"{type(exc).__name__}: {exc}"
+        logger.error("Could not open %s: %s (%s)", selection.source_path, exc, detail)
+        self._show_everywhere(Showing.FAILED, selection=selection)
         if isinstance(exc, SessionFileMissingError) and self._forget_session_of(selection):
             return
-        self.notices.show_notes([str(exc)], Severity.ERROR)
+        message = str(exc) if isinstance(exc, TelemetryError) else strings.ERR_OPEN_UNEXPECTED
+        self.notices.show_notes([message], Severity.ERROR,
+                                detail=f"{selection.source_path}\n{detail}")
         self.status.rest(strings.STATUS_OPEN_FAILED)
 
     def _forget_session_of(self, selection: LapSelection) -> bool:
@@ -581,8 +797,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._selection = None
         self.browser.reload()
         self.setWindowTitle(strings.WINDOW_TITLE)
+        self._show_everywhere(Showing.NOTHING)
         self.notices.show_notes(
-            [strings.NOTICE_SESSION_FORGOTTEN.format(path=selection.source_path)]
+            [strings.NOTICE_SESSION_FORGOTTEN], detail=str(selection.source_path)
         )
         self.status.rest(strings.STATUS_SESSIONS_FORGOTTEN.format(n=len(removed)))
         return True
@@ -646,4 +863,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_layout()
         self._sessions.close_all()
         super().closeEvent(event)
+
+
+def _stop_index(stops: list[QtWidgets.QWidget], focused: QtWidgets.QWidget | None) -> int | None:
+    """Which stop holds the focus: the widget itself, one inside it (a table's
+    editor), or another chip of the same chip row."""
+    if focused is None:
+        return None
+    for index, stop in enumerate(stops):
+        if stop is focused or stop.isAncestorOf(focused):
+            return index
+        group = stop.parentWidget()
+        if isinstance(group, ChipGroup) and focused.parentWidget() is group:
+            return index
+    return None
 

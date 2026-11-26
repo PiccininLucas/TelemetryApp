@@ -5,10 +5,13 @@ other kind: a choice among a few options, all of them in view, where a combo
 box would hide every option but the current one behind a click. It wears the
 same `role="chip"` the theme styles, so the two read as one family.
 
-Keyboard: as a group of radio buttons, which Qt does for any exclusive
-`QButtonGroup` - Tab stops only on the chosen chip, and the arrow keys move the
-choice along the row. Each chip carries the full name of its option as its
-accessible name and tooltip, since its own text is short.
+Keyboard: as a group of radio buttons - Tab stops only on the chosen chip
+(Qt's own rule for an exclusive `QButtonGroup`), and the arrow keys move the
+choice through the chips in order: Right and Down to the next, Left and Up to
+the previous. Qt's own arrow handling goes by position on screen, so once the
+row wraps, Right at the end of a line found nothing to its right and stopped.
+Each chip carries the full name of its option as its accessible name and
+tooltip, since its own text is short.
 
 The chips wrap onto a second line rather than widen their panel: a long stint
 list must not set the window's minimum width.
@@ -67,6 +70,7 @@ class ChipGroup(QtWidgets.QWidget):
             chip.setAccessibleName(description)
             chip.setCheckable(True)
             chip.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+            chip.installEventFilter(self)
             self._group.addButton(chip, index)
             self._layout.addWidget(chip)
             self._chips.append(chip)
@@ -76,12 +80,35 @@ class ChipGroup(QtWidgets.QWidget):
     def count(self) -> int:
         return len(self._chips)
 
+    _NEXT = (QtCore.Qt.Key.Key_Right, QtCore.Qt.Key.Key_Down)
+    _PREVIOUS = (QtCore.Qt.Key.Key_Left, QtCore.Qt.Key.Key_Up)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
+        """The arrows choose the next or previous chip in order, wrapped or
+        not, as a user's click would."""
+        if event.type() == QtCore.QEvent.Type.KeyPress and watched in self._chips:
+            key = event.key()
+            step = 1 if key in self._NEXT else -1 if key in self._PREVIOUS else 0
+            if step:
+                position = self._chips.index(watched) + step
+                if 0 <= position < len(self._chips):
+                    chip = self._chips[position]
+                    chip.click()
+                    chip.setFocus(QtCore.Qt.FocusReason.TabFocusReason)
+                return True
+        return super().eventFilter(watched, event)
+
     def chips(self) -> list[QtWidgets.QToolButton]:
         return list(self._chips)
 
     def current_index(self) -> int:
         """The chosen chip, or -1 when there are none."""
         return self._group.checkedId()
+
+    def current_chip(self) -> QtWidgets.QToolButton | None:
+        """The chosen chip: where Tab lands in the group, as on radio buttons."""
+        index = self.current_index()
+        return self._chips[index] if 0 <= index < len(self._chips) else None
 
     def set_current_index(self, index: int) -> None:
         """Choose a chip without emitting `chosen`, which is for the user's

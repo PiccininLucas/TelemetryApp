@@ -115,6 +115,29 @@ class LapView:
     figures: LapFigures | None
 
 
+def is_ready(
+    sessions: SessionPool,
+    selection: LapSelection,
+    mode: ComparisonMode,
+    pinned: LapSelection | None,
+) -> bool:
+    """Whether every file `compose` needs is already open.
+
+    When one is not, the lap waits for the file to be read and the whole
+    session analysed - half a second on a 35-lap session, 1.4 s on a 105-lap
+    one - and the window says so before it starts. An open session whose
+    analysis was dropped by a corner rename is ready: redoing the stitching
+    takes ~20 ms (the laps stay cached), and hiding the tables for it would
+    throw a keyboard user out of the corner they just renamed.
+    """
+    if sessions.peek(selection.session_id) is None:
+        return False
+    if (mode is ComparisonMode.PINNED and pinned is not None
+            and pinned.session_id != selection.session_id):
+        return sessions.peek(pinned.session_id) is not None
+    return True
+
+
 def compose(
     sessions: SessionPool,
     selection: LapSelection,

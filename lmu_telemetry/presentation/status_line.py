@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
 
+from lmu_telemetry.presentation.import_worker import ImportProgress
 from lmu_telemetry.shared import strings
 
 #: How long a notice interrupts the resting line, in milliseconds. Long enough
@@ -35,7 +36,10 @@ class StatusLine(QtWidgets.QStatusBar):
         self.timing = QtWidgets.QLabel()
         self.timing.setProperty("role", "caption")
         self.timing.setToolTip(strings.STATUS_TIMING_TOOLTIP)
-        # Permanent: a notice does not hide it.
+        #: Shown only while an import runs: how far it is, and a way to stop.
+        self.import_progress = ImportProgress()
+        # Permanent: a notice does not hide them.
+        self.addPermanentWidget(self.import_progress)
         self.addPermanentWidget(self.timing)
         self.messageChanged.connect(self._on_message_changed)
         self.showMessage(self._resting)

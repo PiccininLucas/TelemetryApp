@@ -172,7 +172,8 @@ KNOWN_QSS_PROPERTIES = frozenset({
     "alternate-background-color", "background", "background-color", "border",
     "border-bottom", "border-bottom-color", "border-color", "border-radius",
     "border-top", "color", "font-family", "font-size", "gridline-color", "height",
-    "margin", "min-height", "min-width", "outline", "padding", "selection-background-color",
+    "margin", "min-height", "min-width", "outline", "padding",
+    "selection-background-color",
     "selection-color", "spacing", "text-align", "width",
 })
 
@@ -395,3 +396,69 @@ def test_reference_and_comparison_survive_colour_blindness(kind):
     a = _lab_as_seen(theme.TRACE_REFERENCE, matrix)
     b = _lab_as_seen(theme.TRACE_COMPARISON, matrix)
     assert math.dist(a, b) >= 40.0
+
+
+# --- focus --------------------------------------------------------------------------
+
+#: WCAG 2.2 for a non-text indicator, such as a focus ring.
+NON_TEXT = 3.0
+
+
+@pytest.mark.parametrize("ground", ["BACKGROUND", "SURFACE", "SURFACE_RAISED"])
+def test_the_focus_ring_stands_out_from_every_surface(ground):
+    assert contrast(theme.FOCUS, getattr(theme, ground)) >= NON_TEXT
+
+
+def test_the_focus_ring_stands_out_from_a_chosen_chip():
+    """A focused chip that is also chosen sits on the accent tint: the ring
+    must stand out from the tint too (blended over a panel, 18%)."""
+    accent = QtGui.QColor(theme.ACCENT)
+    surface = QtGui.QColor(theme.SURFACE)
+    tint = QtGui.QColor(
+        *(round(0.18 * a + 0.82 * s) for a, s in (
+            (accent.red(), surface.red()), (accent.green(), surface.green()),
+            (accent.blue(), surface.blue())))
+    ).name()
+    assert contrast(theme.FOCUS, tint) >= NON_TEXT
+
+
+def test_focus_never_looks_like_choice():
+    """The accent means "chosen"; focus is another colour and wider than the
+    accent's one-pixel outline, so it is not told apart by colour alone."""
+    assert theme.FOCUS != theme.ACCENT
+    assert theme.FOCUS_WIDTH >= 2
+    # And not merely another hex: a ring beside the accent outline reads as
+    # lighter at a glance.
+    assert contrast(theme.FOCUS, theme.ACCENT) >= 2.0
+
+
+@pytest.mark.parametrize("selector", [
+    "QToolButton:focus", 'QToolButton[role="chip"]:focus', "QPushButton:focus",
+    "QComboBox:focus", "QLineEdit:focus", "QTabBar::tab:focus",
+    "QFrame#empty_state:focus", "QFrame#focus_ring",
+])
+def test_every_kind_of_focusable_widget_has_a_ring(selector):
+    """Buttons, chips, fields and tabs draw their own; tables, lists, the
+    traces and the card get `focus_ring.FocusRing`."""
+    sheet = theme._stylesheet(theme.PALETTE)
+    rule = re.search(re.escape(selector) + r"[^{]*\{([^}]*)\}", sheet)
+    assert rule is not None, selector
+    assert theme.FOCUS in rule.group(1), selector
+
+
+def test_a_ring_does_not_resize_what_it_rings():
+    """Where the ring is a border, the padding gives back the extra pixel:
+    every focused rule that widens the border narrows the padding."""
+    sheet = theme._stylesheet(theme.PALETTE)
+    for selector, body in re.findall(r"([^{}]+?):focus\s*\{([^}]*)\}", sheet):
+        if f"{theme.FOCUS_WIDTH}px solid" in body:
+            assert "padding" in body, selector.strip()
+
+
+def test_secondary_text_meets_aa():
+    """Captions under the map and laps left out of a measurement are read,
+    not decoration: muted, never the 3:1 disabled grey."""
+    sheet = theme._stylesheet(theme.PALETTE)
+    rule = re.search(r'QLabel\[role="placeholder"\]\s*\{([^}]*)\}', sheet)
+    colour = re.search(r"color:\s*(#[0-9a-fA-F]{6})", rule.group(1)).group(1)
+    assert contrast(colour, theme.SURFACE) >= AA

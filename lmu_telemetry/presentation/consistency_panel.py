@@ -34,6 +34,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from lmu_telemetry.domain.analysis.consistency import Exclusion
 from lmu_telemetry.presentation import plotting, theme
 from lmu_telemetry.presentation.chip_group import ChipGroup
+from lmu_telemetry.presentation.focus_ring import FocusRing
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
+from lmu_telemetry.presentation.table_filling import filling
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.config import load_config
 from lmu_telemetry.shared.formatting import (
@@ -133,16 +136,14 @@ class ConsistencyPanel(QtWidgets.QWidget):
         controls.addWidget(self.metric_selector, alignment=QtCore.Qt.AlignmentFlag.AlignTop)
         layout.addLayout(controls)
 
+        # The stint in one paragraph: its laps, median, spread and what is
+        # left to gain, then the laps left out of the measurement. One
+        # wrapped label, not two lines: the panel is what sets the bottom
+        # row's minimum height, and a second line cost the window 17 px.
         self.summary = QtWidgets.QLabel()
         self.summary.setWordWrap(True)
         self.summary.setContentsMargins(8, 0, 8, 0)
         layout.addWidget(self.summary)
-
-        self.excluded = QtWidgets.QLabel()
-        self.excluded.setProperty("role", "placeholder")
-        self.excluded.setContentsMargins(8, 0, 8, 0)
-        self.excluded.setWordWrap(True)
-        layout.addWidget(self.excluded)
 
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
 
@@ -171,9 +172,16 @@ class ConsistencyPanel(QtWidgets.QWidget):
         )
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.table.setAccessibleName(strings.A11Y_CONSISTENCY_TABLE)
+        self.table.setAccessibleDescription(strings.A11Y_CONSISTENCY_TABLE_DESC)
+        self.table.setTabKeyNavigation(False)
+        FocusRing(self.table)
         self.splitter.addWidget(self.table)
 
         self.plot = plotting.make_plot(bottom=strings.CONSISTENCY_PLOT_AXIS_LAP)
+        # Follows the table's selection; nothing in it answers a key.
+        self.plot.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.plot.setAccessibleName(strings.A11Y_CONSISTENCY_PLOT)
 
         # The +-1 sigma band, drawn first so the points sit on top of it.
         self._band = pg.LinearRegionItem(
@@ -200,10 +208,7 @@ class ConsistencyPanel(QtWidgets.QWidget):
         self.splitter.setSizes([620, 420])
         layout.addWidget(self.splitter, stretch=1)
 
-        self.placeholder = QtWidgets.QLabel(strings.CONSISTENCY_UNAVAILABLE)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.placeholder.setWordWrap(True)
+        self.placeholder = EmptyState()
         layout.addWidget(self.placeholder, stretch=1)
 
         self.clear()
@@ -245,16 +250,21 @@ class ConsistencyPanel(QtWidgets.QWidget):
         self._corners = list(report.corners)
         self._lap_numbers = list(report.lap_indices)
 
-        self.summary.setText(strings.CONSISTENCY_SUMMARY.format(
+        summary = strings.CONSISTENCY_SUMMARY.format(
             n_laps=len(report.lap_indices),
             median=format_lap_time(report.median_lap_time_s),
             std=format_seconds(report.lap_time_std_s),
             gain=format_seconds(report.total_estimated_gain_s, 2),
-        ))
-        self.excluded.setText(_excluded_text(report.excluded_laps))
-        self.excluded.setVisible(bool(report.excluded_laps))
+        )
+        excluded = _excluded_text(report.excluded_laps)
+        self.summary.setText(
+            strings.CONSISTENCY_SUMMARY_WITH_EXCLUDED.format(
+                summary=summary, excluded=excluded)
+            if excluded else summary
+        )
 
-        self._fill(self._corners)
+        with filling(self.table):
+            self._fill(self._corners)
         self.placeholder.hide()
         self.splitter.show()
         self.summary.show()
@@ -265,23 +275,57 @@ class ConsistencyPanel(QtWidgets.QWidget):
         self.table.selectRow(0)
 
     def clear(self) -> None:
-        """Nothing to show: no report and no stints."""
-        self._clear_report()
+        """No session open: no report and no stints."""
+        self.show_state(PanelState(strings.STATE_NO_SESSION_TITLE,
+                                   strings.STATE_NO_LAP_CONSISTENCY_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """No report, no stints, and why."""
+        self._clear_report(state)
         self.stint_selector.hide()
 
-    def _clear_report(self) -> None:
+    def show_unavailable(self) -> None:
+        """A session is open but has no stint to measure."""
+        self.show_state(PanelState(strings.CONSISTENCY_UNAVAILABLE_TITLE,
+                                   strings.CONSISTENCY_UNAVAILABLE))
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        """The stint chips, the measure chips, then the table - each chip row
+        a single stop, as radio buttons are."""
+        stops: list[QtWidgets.QWidget] = []
+        for group in (self.stint_selector, self.metric_selector):
+            chip = group.current_chip()
+            if chip is not None and group.isVisibleTo(self):
+                stops.append(chip)
+        if self.table.isVisibleTo(self):
+            stops.append(self.table)
+        return stops + self.placeholder.tab_stops()
+
+    def focus_target(self) -> QtWidgets.QWidget:
+        stops = self.tab_stops()
+        return stops[0] if stops else self.placeholder
+
+    def _clear_report(self, state: PanelState | None = None) -> None:
         self._corners = []
         self._lap_numbers = []
         self.table.setRowCount(0)
         self._series.setData([], [])
         self.summary.clear()
-        self.excluded.clear()
-        self.excluded.hide()
         self.splitter.hide()
         self.summary.hide()
         # Hidden, not reset: the measure chosen is still chosen when a lap with
         # enough laps around it comes back.
         self.metric_selector.hide()
+        if state is None:
+            # A stint too short to measure; the way out is another stint, when
+            # there is one.
+            other = self.stint_selector.count() > 1
+            state = PanelState(
+                strings.CONSISTENCY_UNAVAILABLE_TITLE,
+                strings.CONSISTENCY_UNAVAILABLE_OTHER_STINT if other
+                else strings.CONSISTENCY_UNAVAILABLE,
+            )
+        self.placeholder.set_state(state)
         self.placeholder.show()
 
     def _fill(self, corners: list) -> None:

@@ -155,6 +155,11 @@ class SessionHeader(QtWidgets.QWidget):
         self.scroll.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed
         )
+        # Not a stop on the way through the window: it holds only figures,
+        # each repeated where it can be acted on (the lap list, the status
+        # line). A screen reader reads them all from the description below.
+        self.scroll.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.setAccessibleName(strings.A11Y_HEADER)
         outer.addWidget(self.scroll)
         self._content = content
 
@@ -192,9 +197,12 @@ class SessionHeader(QtWidgets.QWidget):
         layout.addWidget(self.ideal)
         layout.addStretch(1)
 
+        # One line in place of the figures: nothing open, opening, failed.
+        # First in the row, so it reads from the left where the track name
+        # would be, not pushed to the far edge by the stretch.
         self.placeholder = QtWidgets.QLabel(strings.HEADER_EMPTY)
         self.placeholder.setProperty("role", "placeholder")
-        layout.addWidget(self.placeholder)
+        layout.insertWidget(0, self.placeholder)
 
         self._figures: list[QtWidgets.QWidget] = [
             self.track, self.details, *dividers, self.lap, self.reference,
@@ -247,6 +255,16 @@ class SessionHeader(QtWidgets.QWidget):
         self.placeholder.hide()
         for widget in self._figures:
             widget.show()
+        self.setAccessibleDescription(self.spoken())
+
+    def spoken(self) -> str:
+        """The figures as one sentence, for a screen reader."""
+        parts = [self.track.text(), self.details.text()]
+        for stat in (self.lap, self.reference, self.delta, *self.sectors,
+                     self.best, self.ideal):
+            parts.append(strings.A11Y_HEADER_ITEM.format(
+                caption=stat.caption.text(), value=stat.value.text()))
+        return ". ".join(part for part in parts if part)
 
     def _show_sector(self, stat: _Stat, number: int, sector: SectorFigure) -> None:
         text = format_sector_time(sector.time_s)
@@ -268,9 +286,16 @@ class SessionHeader(QtWidgets.QWidget):
         )
 
     def clear(self) -> None:
+        """Nothing open: what to do."""
+        self.show_message(strings.HEADER_EMPTY)
+
+    def show_message(self, text: str) -> None:
+        """One line in place of the figures: opening, failed, nothing open."""
         for widget in self._figures:
             widget.hide()
+        self.placeholder.setText(text)
         self.placeholder.show()
+        self.setAccessibleDescription(text)
 
 
 def _three(sectors: tuple[SectorFigure, ...]) -> tuple[SectorFigure, ...]:

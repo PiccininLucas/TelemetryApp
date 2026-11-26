@@ -46,8 +46,61 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from lmu_telemetry.presentation import plotting, theme
 from lmu_telemetry.presentation.chart_widgets import LineKey, LineStyle, ReadoutCell
+from lmu_telemetry.presentation.focus_ring import FocusRing
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.formatting import format_value
+
+
+#: How far one arrow key moves the cursor along the lap, in metres, and with
+#: Shift held. Ten metres is a car length or two - fine enough to walk a
+#: braking zone; a hundred crosses a straight in a few presses.
+CURSOR_STEP_M = 10.0
+CURSOR_STEP_LARGE_M = 100.0
+
+
+def step_cursor(
+    key: int,
+    *,
+    large: bool,
+    current_m: float | None,
+    end_m: float,
+    apexes_m: list[float],
+) -> float | None:
+    """Where a key moves the cursor, or None when the key does not move it.
+
+    Left and Right step (`CURSOR_STEP_M`, or the large step with Shift); Page
+    Up and Page Down jump to the previous and next corner apex; Home and End go
+    to the start and the end of the lap. With no cursor yet, Right and Page
+    Down start from the start of the lap.
+    """
+    Key = QtCore.Qt.Key
+    here = 0.0 if current_m is None else current_m
+    step = CURSOR_STEP_LARGE_M if large else CURSOR_STEP_M
+    if key == Key.Key_Right:
+        target = here + step if current_m is not None else 0.0
+    elif key == Key.Key_Left:
+        target = here - step
+    elif key == Key.Key_Home:
+        target = 0.0
+    elif key == Key.Key_End:
+        target = end_m
+    elif key == Key.Key_PageDown:
+        if current_m is None:
+            ahead = list(apexes_m)
+        else:
+            ahead = [apex for apex in apexes_m if apex > here + 0.5]
+        if not ahead:
+            return None
+        target = min(ahead)
+    elif key == Key.Key_PageUp:
+        behind = [apex for apex in apexes_m if apex < here - 0.5]
+        if not behind:
+            return None
+        target = max(behind)
+    else:
+        return None
+    return float(min(max(target, 0.0), end_m))
 
 
 class AxisMode(str, Enum):
@@ -250,6 +303,7 @@ class _Row:
     def __init__(self, spec: RowSpec) -> None:
         self.spec = spec
         self.plot = plotting.make_plot(left=spec.axis_label)
+        self.plot.setAccessibleName(strings.A11Y_CHART_ROW.format(row=spec.axis_label))
         # Y stays put and X is what the user explores. Letting Y pan too makes
         # a trace easy to lose off-screen, and there is no reason to want it:
         # every row's Y range is meaningful in itself.
@@ -345,6 +399,8 @@ class ChartStack(QtWidgets.QWidget):
         self._rows: dict[str, _Row] = {}
         self._corner_markers: list[tuple[float, str]] = []
         self._seam_markers: list[float] = []
+        #: Where the cursor is, as a distance around the lap; None until placed.
+        self._cursor_m: float | None = None
         self.channel_chips: dict[str, QtWidgets.QToolButton] = {}
         self._build()
 
@@ -372,6 +428,9 @@ class ChartStack(QtWidgets.QWidget):
         self.chrome.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.chrome.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.chrome.setMinimumWidth(120)
+        # The chips inside are the stops; the strip scrolls itself to show
+        # whichever has the focus.
+        self.chrome.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.chrome.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
                                   QtWidgets.QSizePolicy.Policy.Fixed)
         layout.addWidget(self.chrome)
@@ -413,7 +472,15 @@ class ChartStack(QtWidgets.QWidget):
         readout_layout.addStretch(1)
         chrome_layout.addWidget(self.readout)
 
-        self.plots = QtWidgets.QWidget()
+        # The rows take the keyboard as one: a single stop on the way through
+        # the window, where the arrow keys walk the cursor along the lap. A
+        # click on any row lands the focus here too.
+        self.plots = _PlotArea(self._on_key)
+        self.plots.setObjectName("chart_plots")
+        self.plots.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        self.plots.setAccessibleName(strings.A11Y_CHART)
+        self.plots.setAccessibleDescription(strings.A11Y_CHART_DESC)
+        FocusRing(self.plots)
         self._plot_layout = QtWidgets.QVBoxLayout(self.plots)
         self._plot_layout.setContentsMargins(0, 0, 0, 0)
         self._plot_layout.setSpacing(1)
@@ -430,15 +497,15 @@ class ChartStack(QtWidgets.QWidget):
             row.plot.scene().sigMouseMoved.connect(
                 functools.partial(self._on_mouse_moved, row)
             )
+            row.plot.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
+            row.plot.setFocusProxy(self.plots)
             self._rows[spec.key] = row
             self._plot_layout.addWidget(row.plot, stretch=spec.stretch)
 
         self._anchor = anchor
         layout.addWidget(self.plots, stretch=1)
 
-        self.placeholder = QtWidgets.QLabel(strings.CHART_NO_DATA)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.placeholder = EmptyState()
         layout.addWidget(self.placeholder, stretch=1)
 
         self._relayout()
@@ -512,12 +579,19 @@ class ChartStack(QtWidgets.QWidget):
         self._hide_cursor()
 
     def clear(self) -> None:
+        """Nothing open: say so, and what to do."""
+        self.show_state(PanelState(strings.STATE_NO_LAP_TITLE,
+                                   strings.STATE_NO_LAP_CHART_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """Drop the lap and show why there is none - opening, failed, empty."""
         self._primary = None
         self._benchmark = None
         self._delta_grid_m = None
         self._delta_s = None
         self._corner_markers = []
         self._seam_markers = []
+        self._cursor_m = None
         for row in self._rows.values():
             row.clear_curves()
             row.clear_markers()
@@ -526,7 +600,20 @@ class ChartStack(QtWidgets.QWidget):
         self.benchmark_key.hide()
         self.readout.hide()
         self.plots.hide()
+        self.placeholder.set_state(state)
         self.placeholder.show()
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        """What Tab visits here, in order: the channel chips, then the rows."""
+        stops: list[QtWidgets.QWidget] = [
+            chip for chip in self.channel_chips.values() if chip.isEnabled()
+        ]
+        stops.append(self.plots)
+        return stops + self.placeholder.tab_stops()
+
+    def focus_target(self) -> QtWidgets.QWidget:
+        """Where "go to the charts" lands: the rows, or the empty state."""
+        return self.plots if self.plots.isVisibleTo(self) else self.placeholder
 
     @property
     def axis_mode(self) -> AxisMode:
@@ -688,17 +775,28 @@ class ChartStack(QtWidgets.QWidget):
         These are the evidence that the target is synthetic, so they are drawn
         rather than smoothed away.
         """
-        self._seam_markers = list(distances_m)
+        seams = list(distances_m)
+        if seams == self._seam_markers:
+            # Most laps have none, before and after: nothing to redraw.
+            return
+        self._seam_markers = seams
         self._rebuild_markers()
 
     def _rebuild_markers(self) -> None:
+        """Draw the marker lines on the rows on screen.
+
+        Hidden rows get none - `_relayout` rebuilds the markers whenever a row
+        is shown. Drawing sixteen lines on each of six rows, three times per
+        lap, was a quarter of a second of every lap opened.
+        """
         visible = self.visible_rows()
         top = visible[0] if visible else None
         label_font = theme.font(theme.TYPE.micro)
 
         for key, row in self._rows.items():
             row.clear_markers()
-            if self._axis_mode is not AxisMode.DISTANCE or self._primary is None:
+            if (self._axis_mode is not AxisMode.DISTANCE or self._primary is None
+                    or key not in visible):
                 continue
 
             for distance, label in self._corner_markers:
@@ -793,7 +891,34 @@ class ChartStack(QtWidgets.QWidget):
         if index is not None:
             self._place_cursor(index)
 
+    @property
+    def cursor_distance(self) -> float | None:
+        """Where the cursor stands, in metres around the lap; None when hidden."""
+        return self._cursor_m
+
+    def _on_key(self, event: QtGui.QKeyEvent) -> bool:
+        """Arrows, Page Up/Down, Home and End walk the cursor; see `step_cursor`.
+
+        Moves it as the mouse does - through `cursor_moved` - so the map, the
+        g-g diagram, the corner table and the card all follow.
+        """
+        if self._primary is None or not len(self._primary.grid_m):
+            return False
+        target = step_cursor(
+            event.key(),
+            large=bool(event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier),
+            current_m=self._cursor_m,
+            end_m=float(self._primary.grid_m[-1]),
+            apexes_m=sorted(float(distance) for distance, _label in self._corner_markers),
+        )
+        if target is None:
+            return False
+        self.set_cursor_distance(target)
+        self.cursor_moved.emit(float(target))
+        return True
+
     def _place_cursor(self, index: int) -> None:
+        self._cursor_m = float(self._primary.grid_m[index])
         x = float(self._primary.x_for(self._axis_mode)[index])
         for row in self._rows.values():
             row.cursor.setPos(x)
@@ -801,6 +926,7 @@ class ChartStack(QtWidgets.QWidget):
         self._show_readout(x)
 
     def _hide_cursor(self) -> None:
+        self._cursor_m = None
         for row in self._rows.values():
             row.cursor.setVisible(False)
         for cell in self.readout_cells.values():
@@ -862,6 +988,19 @@ class ChartStack(QtWidgets.QWidget):
             return None
         index = _nearest_index(self._delta_grid_m, x)
         return None if index is None else float(self._delta_s[index])
+
+
+class _PlotArea(QtWidgets.QFrame):
+    """The rows' frame: one focus stop, with a ring the theme draws, handing
+    key presses to the stack."""
+
+    def __init__(self, on_key) -> None:
+        super().__init__()
+        self._on_key = on_key
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:  # noqa: N802
+        if not self._on_key(event):
+            super().keyPressEvent(event)
 
 
 # --------------------------------------------------------------------------- #

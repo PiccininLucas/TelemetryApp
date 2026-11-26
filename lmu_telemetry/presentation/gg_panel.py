@@ -27,6 +27,7 @@ from PySide6 import QtCore, QtWidgets
 
 from lmu_telemetry.shared import strings
 from lmu_telemetry.presentation import plotting, theme
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
 
 
 class FrictionPanel(QtWidgets.QWidget):
@@ -47,6 +48,9 @@ class FrictionPanel(QtWidgets.QWidget):
 
         self.plot = plotting.make_plot(
             left=strings.GG_AXIS_LONGITUDINAL, bottom=strings.GG_AXIS_LATERAL)
+        # Follows the window's cursor and answers no key.
+        self.plot.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.plot.setAccessibleName(strings.A11Y_GG)
         # One g of braking must be as tall as one g of cornering, or a circular
         # envelope reads as an elliptical one.
         self.plot.setAspectLocked(True)
@@ -94,10 +98,7 @@ class FrictionPanel(QtWidgets.QWidget):
         self.detail.setToolTip(strings.GG_FILL_TOOLTIP)
         layout.addWidget(self.detail)
 
-        self.placeholder = QtWidgets.QLabel(strings.GG_NO_DATA)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.placeholder.setWordWrap(True)
+        self.placeholder = EmptyState()
         layout.addWidget(self.placeholder, stretch=1)
 
         self.clear()
@@ -148,6 +149,16 @@ class FrictionPanel(QtWidgets.QWidget):
         self.plot.enableAutoRange()
 
     def clear(self) -> None:
+        """No lap open."""
+        self.show_state(PanelState(strings.STATE_NO_LAP_TITLE,
+                                   strings.STATE_NO_LAP_GG_HINT))
+
+    def show_unavailable(self) -> None:
+        """A lap is open but its accelerations cannot make a diagram."""
+        self.show_state(PanelState(strings.GG_NO_DATA_TITLE, strings.GG_NO_DATA_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """No diagram, and why."""
         self._lateral = self._longitudinal = self._grid_m = None
         self._points.setData([], [])
         self._hull.setData([], [])
@@ -155,6 +166,7 @@ class FrictionPanel(QtWidgets.QWidget):
         self.plot.hide()
         self.summary.hide()
         self.detail.hide()
+        self.placeholder.set_state(state)
         self.placeholder.show()
 
     # -- cursor ------------------------------------------------------------

@@ -23,7 +23,9 @@ import numpy as np
 
 from lmu_telemetry.domain import units
 from lmu_telemetry.shared.config import Config, load_config
-from lmu_telemetry.shared.errors import ChannelNotFoundError, SessionNameError
+from lmu_telemetry.shared.errors import (
+    ChannelNotFoundError, SessionFileError, SessionNameError,
+)
 from lmu_telemetry.domain.models import Lap, SessionInfo, compute_file_hash, parse_session_filename
 from lmu_telemetry.infrastructure.ingest import (
     channel_registry, corrections, duckdb_reader, lap_splitter, time_base,
@@ -271,6 +273,15 @@ def load_session(
             connection=con,
             warnings=warnings,
         )
+    except duckdb.Error as exc:
+        # Opened, then failed while reading: a file cut short mid-recording
+        # usually gets this far. Said as what it is, not as a library error.
+        con.close()
+        logger.error("Could not read %s: %s", path, exc)
+        raise SessionFileError(
+            duckdb_reader.open_failure_message(str(exc)),
+            detail=strings.ERR_DETAIL.format(path=path, detail=exc),
+        ) from exc
     except Exception:
         # A half-built session must not leak the connection.
         con.close()

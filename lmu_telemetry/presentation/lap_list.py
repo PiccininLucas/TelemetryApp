@@ -19,6 +19,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from lmu_telemetry.domain.models import Lap
 from lmu_telemetry.presentation import theme
+from lmu_telemetry.presentation.focus_ring import FocusRing
+from lmu_telemetry.presentation.panel_state import EmptyState, PanelState
+from lmu_telemetry.presentation.table_filling import filling
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.formatting import (
     format_gap, format_lap_time, format_sector_time,
@@ -91,14 +94,17 @@ class LapList(QtWidgets.QWidget):
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
-        self.table.setAccessibleName(strings.DOCK_LAPS)
+        self.table.setAccessibleName(strings.A11Y_LAPS_TABLE)
+        self.table.setAccessibleDescription(strings.A11Y_LAPS_TABLE_DESC)
+        # Tab leaves the table; the arrows move within it. Tab stepping from
+        # cell to cell would make a keyboard user cross seven columns per lap
+        # to reach the next panel.
+        self.table.setTabKeyNavigation(False)
+        FocusRing(self.table)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.table, stretch=1)
 
-        self.placeholder = QtWidgets.QLabel(strings.LAPS_EMPTY)
-        self.placeholder.setProperty("role", "placeholder")
-        self.placeholder.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.placeholder.setWordWrap(True)
+        self.placeholder = EmptyState()
         layout.addWidget(self.placeholder, stretch=1)
 
     # -- data --------------------------------------------------------------
@@ -123,10 +129,11 @@ class LapList(QtWidgets.QWidget):
 
         blocked = self.table.blockSignals(True)
         try:
-            self.table.clearContents()
-            self.table.setRowCount(len(self._laps))
-            for row, lap in enumerate(self._laps):
-                self._fill_row(row, lap, best, sectors, reference_index)
+            with filling(self.table):
+                self.table.clearContents()
+                self.table.setRowCount(len(self._laps))
+                for row, lap in enumerate(self._laps):
+                    self._fill_row(row, lap, best, sectors, reference_index)
             self._select(current_index)
         finally:
             self.table.blockSignals(blocked)
@@ -214,6 +221,12 @@ class LapList(QtWidgets.QWidget):
         self.table.setItem(row, column, item)
 
     def clear(self) -> None:
+        """No session open."""
+        self.show_state(PanelState(strings.STATE_NO_SESSION_TITLE,
+                                   strings.STATE_NO_LAP_LAPS_HINT))
+
+    def show_state(self, state: PanelState) -> None:
+        """No laps to list, and why."""
         self._laps = []
         blocked = self.table.blockSignals(True)
         try:
@@ -222,7 +235,14 @@ class LapList(QtWidgets.QWidget):
             self.table.blockSignals(blocked)
         self.summary.hide()
         self.table.hide()
+        self.placeholder.set_state(state)
         self.placeholder.show()
+
+    def tab_stops(self) -> list[QtWidgets.QWidget]:
+        return [self.table] if self.table.isVisibleTo(self) else self.placeholder.tab_stops()
+
+    def focus_target(self) -> QtWidgets.QWidget:
+        return self.table if self.table.isVisibleTo(self) else self.placeholder
 
     # -- selection ---------------------------------------------------------
 
