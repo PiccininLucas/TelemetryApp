@@ -336,3 +336,49 @@ def test_a_layout_saved_before_the_new_panels_is_not_applied(
         )
     finally:
         second.close()
+
+
+def test_every_panel_renders_on_the_demo_without_clipping_the_readout(
+    qt_app, tmp_path, monkeypatch, settings
+):
+    """End-to-end visual smoke check: the shipped demo opens asynchronously
+    into every dock, every panel paints a non-empty pixmap, and the chart's
+    readout fits inside its chrome strip once the lap arrives."""
+    from pathlib import Path
+
+    from lmu_telemetry.infrastructure.storage import paths
+    from tests.conftest import settle
+
+    demo_dir = Path(__file__).resolve().parent.parent / "data" / "demo"
+    demo_files = sorted(demo_dir.glob("*.duckdb"))
+    assert demo_files, "shipped demo dataset missing"
+
+    monkeypatch.setenv(paths.ENV_DATA_DIR, str(tmp_path / "data"))
+    gateways = build_gateways()
+    with gateways.importer.open() as batch:
+        batch.import_file(demo_files[0])
+
+    window = MainWindow(gateways, settings)
+    window.show()
+    try:
+        settle(window)
+        QtWidgets.QApplication.processEvents()
+
+        panels = [
+            window, window.header, window.chart, window.browser,
+            window.lap_list, window.corner_table, window.corner_detail,
+            window.consistency, window.track_map, window.friction,
+        ]
+        for panel in panels:
+            assert panel.isVisible()
+            pixmap = panel.grab()
+            assert not pixmap.isNull()
+            assert pixmap.width() > 0 and pixmap.height() > 0
+
+        assert window.chart.readout.isVisible()
+        assert (
+            window.chart.readout.geometry().bottom()
+            < window.chart.chrome.viewport().height()
+        )
+    finally:
+        window.close()

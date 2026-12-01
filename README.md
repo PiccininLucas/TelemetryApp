@@ -21,29 +21,32 @@ Every formula, its assumptions and where it breaks down: **[docs/methodology.md]
 
 ![Main window](docs/screenshots/main-window.png)
 
-*Two laps of the same Monza race. Lap 8 is 0.510 s faster overall but loses
-0.187 s at the Variante del Rettifilo — the only red step in the delta-t row,
-at 990 m, and the only red stretch on the map. The corner names are the user's
-own and are stored per track. The dashed outline behind the circuit is the
-track rebuilt from lateral acceleration alone, with no position data: 10 m mean
-error over a 5.8 km lap.*
+*All three screenshots come from the shipped demo dataset (`python
+scripts/import_session.py data/demo/`), a Fuji Speedway GT3 race. Lap 5 is
+0.310 s faster than lap 3 overall, gaining through T6 Hairpin and T10 Dunlop
+while giving back time in sector 3 (+0.246 s), with T16 Panasonic Corner marked
+as the costliest corner in both the table and the corner card. The amber banner
+is the time base being corrected: this session drifted 0.400 s against the GPS
+clock. The dashed outline behind the circuit is the track rebuilt from lateral
+acceleration alone, with no position data: 8 m mean error over a 4.5 km lap.*
 
 ![Ideal lap](docs/screenshots/ideal-lap.png)
 
-*The same lap against the theoretical ideal. The delta rises to +0.622 s at the
-line, and the "A ganhar" column says where those 0.622 s are: 0.258 at the
-Parabolica, 0.169 at Ascari. Five different laps contribute, which is exactly
-how optimistic the target is.*
+*The same lap against the theoretical ideal (1:42.507). The delta rises to
++1.057 s at the line, dashed amber lines mark where the four contributing laps
+stitch together, and the "A ganhar" column shows where the time sits — led by
+0.262 s at T16 Panasonic Corner and 0.181 s at T15. The reference column group
+hides while comparing against the ideal lap.*
 
 ![Consistency](docs/screenshots/consistency.png)
 
-*The shipped demo dataset, so this one is reproducible: `python
-scripts/import_session.py data/demo/` and it is what opens. Repeatability across
-the stint, ranked worst first — and the plot says why C4 costs 0.564 s a lap.
-The braking point marches 2668 → 2710 m over four laps, which is a drift, not
-scatter, and far more likely to be tyre state than the driver. The banner at the
-top is the time base being corrected: this session drifted 0.400 s against the
-GPS clock.*
+*Repeatability across the stint, with the corner table dock hidden so the
+consistency table and lap-by-lap plot take the bottom row. Corners are ranked
+worst first (1.96 s/lap available across 4 comparable laps; lap 1 is excluded
+as a +2.220 s outlier): T10 Dunlop leads in scatter (0.530 s/lap), while T3 is
+selected to show a drift (`deriva`), its braking point marching 1205 → 1283 m
+over four laps — moving the shared cursor to 1350 m across the traces, map,
+g-g diagram and corner card.*
 
 ---
 

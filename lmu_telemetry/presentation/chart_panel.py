@@ -541,6 +541,9 @@ class ChartStack(QtWidgets.QWidget):
 
     def _fit_chrome(self) -> None:
         """As tall as the key, chips and readout, plus a scroll bar's room."""
+        layout = self._chrome.layout()
+        if layout is not None:
+            layout.activate()
         bar = self.chrome.horizontalScrollBar().sizeHint().height()
         self.chrome.setFixedHeight(self._chrome.sizeHint().height() + bar)
 
@@ -576,6 +579,7 @@ class ChartStack(QtWidgets.QWidget):
         self._redraw()
         self._relayout()
         self._update_legend()
+        self._fit_chrome()
         self._hide_cursor()
 
     def clear(self) -> None:

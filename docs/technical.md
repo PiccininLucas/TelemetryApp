@@ -1138,7 +1138,8 @@ alone); CI also runs on `windows-latest`.
   on pushes to a feature branch. Its first run (2026-11-26, PR #4) passed on
   Windows and failed one pixel test on Ubuntu, the only runner whose offscreen
   platform has fonts; see the cache note in section 9. Text-dependent pixel
-  tests have to allow for that.
+  tests have to allow for that. PR #5 (2026-12-01, through etapa 6b) passed all
+  four matrix jobs (`ubuntu-latest` and `windows-latest`, Python 3.13 and 3.14).
 - ~~Qt's own texts are English.~~ **Resolved (2026-12-01):**
   `qt_translation.install_qt_translation` at startup; the build checks it
   loaded. The file dialogs are Windows' own and follow the system language.

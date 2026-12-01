@@ -370,3 +370,21 @@ def test_line_widths_are_in_pixels():
     """A non-cosmetic pen is as wide as its width in *data* units: 2.4 m on a
     track map, under a pixel."""
     assert LineStyle(theme.TEXT, 2.4).pen().isCosmetic()
+
+
+def test_chrome_grows_to_fit_the_readout_when_a_lap_arrives_after_show(qt_app):
+    """When the window opens while a session is loading (or the catalog is
+    empty), `showEvent` runs with the readout hidden. Showing a lap later must
+    refit the chrome strip so the readout is never clipped vertically."""
+    chart = ChartStack()
+    chart.resize(700, 500)
+    chart.show()
+    QtWidgets.QApplication.processEvents()
+    assert not chart.readout.isVisible()
+
+    chart.show_laps(_trace("Volta 2"), _trace("Volta 1"))
+    QtWidgets.QApplication.processEvents()
+    assert chart.readout.isVisible()
+    assert chart.chrome.height() >= chart._chrome.sizeHint().height()
+    assert chart.readout.geometry().bottom() < chart.chrome.viewport().height()
+    chart.close()
