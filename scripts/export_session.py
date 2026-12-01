@@ -62,7 +62,7 @@ def _export(session, arguments, dialect) -> int:
 
     analysis = pipeline.analyse_session(session, track_length)
     if not analysis.laps:
-        print(strings.CHART_NO_DATA, file=sys.stderr)
+        print(strings.EXPORT_NO_ANALYSABLE_LAP, file=sys.stderr)
         return 1
 
     lap_index = arguments.lap

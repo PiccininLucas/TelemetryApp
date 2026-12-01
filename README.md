@@ -21,29 +21,32 @@ Every formula, its assumptions and where it breaks down: **[docs/methodology.md]
 
 ![Main window](docs/screenshots/main-window.png)
 
-*Two laps of the same Monza race. Lap 8 is 0.510 s faster overall but loses
-0.187 s at the Variante del Rettifilo — the only red step in the delta-t row,
-at 990 m, and the only red stretch on the map. The corner names are the user's
-own and are stored per track. The dashed outline behind the circuit is the
-track rebuilt from lateral acceleration alone, with no position data: 10 m mean
-error over a 5.8 km lap.*
+*All three screenshots come from the shipped demo dataset (`python
+scripts/import_session.py data/demo/`), a Fuji Speedway GT3 race. Lap 5 is
+0.310 s faster than lap 3 overall, gaining through T6 Hairpin and T10 Dunlop
+while giving back time in sector 3 (+0.246 s), with T16 Panasonic Corner marked
+as the costliest corner in both the table and the corner card. The amber banner
+is the time base being corrected: this session drifted 0.400 s against the GPS
+clock. The dashed outline behind the circuit is the track rebuilt from lateral
+acceleration alone, with no position data: 8 m mean error over a 4.5 km lap.*
 
 ![Ideal lap](docs/screenshots/ideal-lap.png)
 
-*The same lap against the theoretical ideal. The delta rises to +0.622 s at the
-line, and the "A ganhar" column says where those 0.622 s are: 0.258 at the
-Parabolica, 0.169 at Ascari. Five different laps contribute, which is exactly
-how optimistic the target is.*
+*The same lap against the theoretical ideal (1:42.507). The delta rises to
++1.057 s at the line, dashed amber lines mark where the four contributing laps
+stitch together, and the "A ganhar" column shows where the time sits — led by
+0.262 s at T16 Panasonic Corner and 0.181 s at T15. The reference column group
+hides while comparing against the ideal lap.*
 
 ![Consistency](docs/screenshots/consistency.png)
 
-*The shipped demo dataset, so this one is reproducible: `python
-scripts/import_session.py data/demo/` and it is what opens. Repeatability across
-the stint, ranked worst first — and the plot says why C4 costs 0.564 s a lap.
-The braking point marches 2668 → 2710 m over four laps, which is a drift, not
-scatter, and far more likely to be tyre state than the driver. The banner at the
-top is the time base being corrected: this session drifted 0.400 s against the
-GPS clock.*
+*Repeatability across the stint, with the corner table dock hidden so the
+consistency table and lap-by-lap plot take the bottom row. Corners are ranked
+worst first (1.96 s/lap available across 4 comparable laps; lap 1 is excluded
+as a +2.220 s outlier): T10 Dunlop leads in scatter (0.530 s/lap), while T3 is
+selected to show a drift (`deriva`), its braking point marching 1205 → 1283 m
+over four laps — moving the shared cursor to 1350 m across the traces, map,
+g-g diagram and corner card.*
 
 ---
 
@@ -294,21 +297,78 @@ on PATH — usually the system one — and fails with `No module named 'PySide6'
 `main.py` checks for this and prints the command to use instead.
 
 Import sessions from **Arquivo ▸ Importar pasta...**, pointing at the game's
-`UserData/Telemetry`. The tree groups them track ▸ car ▸ session ▸ lap, since
-laps are only comparable within one track and one car. Laps that cannot be
+`UserData/Telemetry`. The Sessões panel groups them by track · car, since laps
+are only comparable within one track and one car, newest first, with a search
+box (Ctrl+F) and track, car and session-type filters; the Voltas panel below
+lists the chosen session's laps with their sectors. Laps that cannot be
 compared — partial, invalidated, or touching the pit lane — are dimmed rather
 than hidden: they still hold telemetry worth looking at.
 
+Imports run in the background: the status bar shows which file of how many is
+being read, with a **Cancelar** button, and ends with a summary; a file that
+cannot be imported is listed with the reason and what to do about it.
+
 The window opens on the fastest comparable lap of the most recent session, which
-is almost always the lap you just drove. A lap loads in about 150 ms; the
-session file stays open so moving between laps of one session is instant.
+is almost always the lap you just drove. The first lap of a session takes about
+half a second (a second and a half for three hours of racing at Fuji), because every
+comparable lap of it is analysed then; that runs in the background, the panels
+say "Abrindo a sessão…", and the window stays usable meanwhile. The file stays
+open, so other laps of the same session open in about a quarter of a second.
+
+Every panel says why it is empty and what to do next, and a session that cannot
+be opened says why (in use by the game, not a recording, cut short) in a red
+banner above the traces.
+
+### Keyboard
+
+The whole flow works without the mouse, and the focused control always carries
+a light two-pixel ring.
+
+| Keys | What |
+| --- | --- |
+| Ctrl+O · F5 | Import a session · refresh the catalog |
+| Ctrl+F | Search the sessions |
+| Ctrl+1 … Ctrl+6 | Go to Sessões, Voltas, the traces, Curvas, the corner card, Consistência (Exibir ▸ Ir para o painel) |
+| Tab · Shift+Tab | Next · previous control, in the window's reading order |
+| Ctrl+R | Pin the lap on screen as the reference |
+| Alt+E ▸ M | The comparison menu |
+| ← → (Shift: ×10) · Page Up/Down · Home/End | In the traces: move the cursor 10 m · from corner to corner · to the ends of the lap |
+| F2 · Enter | In the corner table: rename the corner · zoom the traces onto it |
+| ← → | In a row of chips: the previous or next choice |
 
 When a session's clock had to be corrected against `GPS Time`, an amber banner
-says so at the top of the window. That is not decoration — it is the only sign
+says so above the traces. That is not decoration — it is the only sign
 that a recording stall shifted everything after it.
 
 Tests run headless against Qt's `offscreen` platform, so the interface is
 covered in CI with no display.
+
+### As a Windows program
+
+To open it like any other program — double-click, no terminal, no Python on the
+machine — build `LMU Telemetry.exe`:
+
+```powershell
+.\scripts\build_exe.ps1             # or: .\scripts\build_exe.ps1 -Shortcut
+```
+
+That installs the build dependencies (`requirements-build.txt`, PyInstaller),
+builds `dist\LMU Telemetry\`, and **smoke-tests the result**: it imports the demo
+session into a throwaway folder, launches the .exe with `--smoke-test` and fails
+unless the window opened the lap and exited cleanly. `-Shortcut` also puts a
+shortcut on the desktop.
+
+- Copy the **whole** `dist\LMU Telemetry` folder (about 310 MB, mostly Qt,
+  SciPy and Matplotlib); the .exe needs the `_internal` folder beside it. It is a
+  folder rather than a single file because a single-file build unpacks itself on
+  every launch, which costs seconds each time.
+- Your data is not in that folder: the catalog, cache, log and optional
+  `config.toml` live in `%USERPROFILE%\.lmu-telemetry`, so rebuilding or replacing
+  the program keeps every imported session.
+- The .exe is not code-signed, so Windows SmartScreen or an antivirus may ask
+  before the first run.
+- Build definition: `packaging/lmu_telemetry.spec`; icon: `assets/app.ico`
+  (redrawn by `scripts/make_icon.py`).
 
 ---
 
@@ -458,7 +518,16 @@ throttle, and it is invisible on a speed trace.
 With a comparison loaded it also carries the time and minimum speed each corner
 gave away. With the ideal lap it carries the two columns that matter most:
 which lap of the session drove this corner best, and what matching it is worth.
-That column, read top to bottom, is the practice list.
+That column, read top to bottom, is the practice list. A band over the header
+names each group of columns: *Nesta volta*, *Contra a referência*, *Contra a
+volta ideal*.
+
+**The rows stay in lap order, and the corner that costs the most is marked
+instead of moved**: the most to gain against the ideal lap or, without one, the
+most time lost to the comparison. An amber bar at its edge, the whole row in
+bold, and "▸" before its name - never colour alone. The corner card says the
+same thing in words when the cursor reaches that corner, and the two read one
+rule, so they cannot point at different corners.
 
 **Corner names are anchored to a distance, not to a corner number.** The number
 shifts the moment the detector finds one more or one fewer corner — a wet lap, a
@@ -512,6 +581,10 @@ the plot shows which it is, and a column states the answer.
 
 Measured per stint. Across a pit stop fuel load and tyre age both step, so the
 dispersion would be reporting the car's state as the driver's repeatability.
+The stint and the measure plotted are chips above the panel - the stint chips
+only when there is more than one stint, every measure with its unit - and the
+measure chosen stays put when you switch stint, since comparing it across
+stints is why you switch.
 
 Two things the real data corrected:
 
@@ -700,7 +773,7 @@ python scripts/import_session.py "data/demo/"
 .venv\Scripts\python.exe main.py
 ```
 
-A Fuji race: seven corners, five comparable laps, and every panel populated. It
+A Fuji race: sixteen official corners, five comparable laps, and every panel populated. It
 was chosen because it exercises the awkward paths as well as the happy one — the
 time base drifted 0.400 s and was corrected, and one lap is 2.2 s off the median
 and is excluded from the consistency measurement with the reason stated.

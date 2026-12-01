@@ -15,27 +15,55 @@ from __future__ import annotations
 APP_NAME = "LMU Telemetry Analyzer"
 APP_TAGLINE = "Análise pós-sessão de telemetria do Le Mans Ultimate"
 
-# --- Session file errors ----------------------------------------------------
+# --- Errors -----------------------------------------------------------------
+# Every error says three things, in this order: what happened, the likely
+# cause, and what the user can do about it. The technical detail - the
+# exception, the full path - goes to the log and to the notice's tooltip
+# (`TelemetryError.detail`), never into the sentence.
 ERR_CONFIG_INVALID = (
-    "O arquivo de configuração tem um problema e o aplicativo não pode abrir:"
-    "\n\n{detail}"
+    "O aplicativo não pode abrir: o arquivo de configuração tem um erro. "
+    "Corrija o item indicado abaixo, ou apague o arquivo para voltar aos "
+    "valores padrão, e abra o aplicativo de novo."
 )
-ERR_FILE_NOT_FOUND = "Arquivo de sessão não encontrado: {path}"
-ERR_FILE_UNREADABLE = (
-    "Não foi possível abrir o arquivo de sessão: {path}\nDetalhe técnico: {detail}"
+ERR_FILE_NOT_FOUND = (
+    "Não foi possível abrir a sessão: o arquivo não está mais onde foi "
+    "importado. Se ele fica num disco externo ou de rede, conecte o disco e "
+    "tente de novo; se foi movido, importe-o do novo local."
+)
+ERR_FILE_LOCKED = (
+    "Não foi possível abrir a sessão: o arquivo está em uso por outro "
+    "programa. Feche o Le Mans Ultimate e tente de novo."
 )
 ERR_FILE_NOT_DUCKDB = (
-    "O arquivo não parece ser uma sessão do Le Mans Ultimate: {path}"
+    "Não foi possível abrir a sessão: o arquivo não é uma gravação de "
+    "telemetria do Le Mans Ultimate. Importe um arquivo .duckdb da pasta "
+    "Telemetry do jogo."
+)
+ERR_FILE_TRUNCATED = (
+    "Não foi possível abrir a sessão: o arquivo está incompleto, o que "
+    "acontece quando a gravação é interrompida no meio. Ele não pode ser "
+    "lido; escolha outra sessão."
+)
+ERR_FILE_UNREADABLE = (
+    "Não foi possível abrir a sessão: o arquivo não pôde ser lido. Confira "
+    "se ele ainda está na pasta e tente de novo; o detalhe técnico fica no "
+    "log do aplicativo."
 )
 ERR_MISSING_CATALOG_TABLE = (
-    "O arquivo não contém a tabela de catálogo '{table}'. "
-    "A sessão pode estar corrompida ou ter sido gravada por outra versão do jogo."
+    "Não foi possível abrir a sessão: falta no arquivo a tabela '{table}', o "
+    "que acontece quando a gravação foi interrompida ou feita por uma versão "
+    "do jogo que este aplicativo não conhece. Escolha outra sessão; se todas "
+    "falharem assim, atualize o aplicativo."
 )
+#: The detail kept beside a friendly message: where, and what the library said.
+ERR_DETAIL = "{path}\n{detail}"
 
 # --- Session file name ------------------------------------------------------
 ERR_BAD_SESSION_NAME = (
     "O nome do arquivo não segue o padrão do jogo "
-    "(Pista_TipoDeSessão_AAAA-MM-DDThh_mm_ssZ.duckdb): {name}"
+    "(Pista_TipoDeSessão_AAAA-MM-DDThh_mm_ssZ.duckdb): {name}. A data e o "
+    "tipo da sessão não puderam ser lidos dele; renomeie o arquivo como o "
+    "jogo o grava para recuperá-los."
 )
 
 # Session type codes as they appear in the file name.
@@ -127,10 +155,14 @@ LAPS_NO_COMPARABLE = "{n_total} voltas · nenhuma comparável"
 WINDOW_TITLE = "LMU Telemetry Analyzer"
 WINDOW_TITLE_WITH_SESSION = "{track} · {car} — LMU Telemetry Analyzer"
 
+#: Menu titles and items carry a mnemonic (the letter after "&"). Within one
+#: menu no two share a letter - a shared one only cycles between them on the
+#: keyboard instead of choosing - which `test_keyboard` holds.
 MENU_FILE = "&Arquivo"
 MENU_VIEW = "&Exibir"
 MENU_CHANNELS = "&Canais"
-MENU_COMPARE = "&Comparação"
+MENU_COMPARE = "Co&mparação"
+MENU_GO_TO = "&Ir para o painel"
 ACTION_IMPORT = "&Importar sessão..."
 ACTION_IMPORT_FOLDER = "Importar &pasta..."
 ACTION_REFRESH = "&Atualizar catálogo"
@@ -143,8 +175,17 @@ ACTION_AXIS_TIME_BLOCKED = (
 )
 ACTION_COMPARE_NONE = "&Sem comparação"
 ACTION_COMPARE_BEST = "Comparar com a &melhor volta da sessão"
-ACTION_COMPARE_PINNED = "Comparar com a volta &fixada"
+ACTION_COMPARE_PINNED = "Comparar com a volta fi&xada"
 ACTION_PIN_REFERENCE = "&Fixar volta atual como referência"
+
+#: Exibir ▸ Ir para o painel: one entry per panel, in the window's reading
+#: order, each moving the keyboard focus into it (and reopening it if closed).
+GO_TO_SESSIONS = "&Sessões"
+GO_TO_LAPS = "&Voltas"
+GO_TO_CHART = "&Gráficos"
+GO_TO_CORNERS = "&Curvas"
+GO_TO_DETAIL = "Curva s&elecionada"
+GO_TO_CONSISTENCY = "C&onsistência"
 
 DIALOG_IMPORT_TITLE = "Escolha uma sessão de telemetria"
 DIALOG_IMPORT_FOLDER_TITLE = "Escolha a pasta Telemetry"
@@ -152,40 +193,183 @@ DIALOG_FILE_FILTER = "Sessões do LMU (*.duckdb)"
 DIALOG_IMPORT_FAILED_TITLE = "Falha na importação"
 
 STATUS_READY = "Pronto"
-STATUS_LOADING = "Carregando {name}..."
-STATUS_IMPORTING = "Importando..."
-STATUS_IMPORTED = "{n} sessão(ões) importada(s)."
-STATUS_IMPORT_PROGRESS = "Importando {done}/{total}: {name}"
-STATUS_IMPORT_BUSY = "Uma importação já está em andamento."
+STATUS_OPENING = "Abrindo {name}: analisando {n} voltas..."
+STATUS_IMPORT_BUSY = (
+    "Uma importação já está em andamento. Espere ela terminar, ou cancele-a "
+    "na barra de status, para começar outra."
+)
+STATUS_IMPORT_NOTHING = (
+    "Nenhum arquivo .duckdb nessa pasta. Escolha a pasta Telemetry do Le Mans "
+    "Ultimate, onde o jogo grava as sessões."
+)
+
+# --- Import progress and summary --------------------------------------------
+IMPORT_PROGRESS = "Importando {index} de {total}: {name}"
+IMPORT_CANCELLING = "Cancelando depois do arquivo atual: {name}"
+IMPORT_PROGRESS_NAME = "Progresso da importação"
+IMPORT_CANCEL = "Cancelar"
+IMPORT_CANCEL_TOOLTIP = (
+    "Para depois do arquivo que está sendo importado. Os já importados ficam "
+    "no catálogo."
+)
+#: The end of a run, in the status bar: only the parts that are not zero.
+STATUS_IMPORT_DONE = "Importação concluída: {parts}."
+STATUS_IMPORT_CANCELLED = "Importação cancelada: {parts}."
+IMPORT_PART_IMPORTED = "{n} importada(s)"
+IMPORT_PART_CACHED = "{n} já no catálogo"
+IMPORT_PART_FAILED = "{n} com falha"
+IMPORT_PART_SKIPPED = "{n} não importada(s)"
+IMPORT_PART_SEPARATOR = ", "
+IMPORT_FAILED_SUMMARY = (
+    "{n} de {total} arquivo(s) não puderam ser importados. Cada um vai abaixo "
+    "com o motivo; os demais foram importados normalmente."
+)
+#: One line per file that failed, in the dialog.
+IMPORT_FAILURE_LINE = "{name}: {cause}"
+IMPORT_CAUSE_UNEXPECTED = (
+    "erro inesperado ao ler o arquivo. Tente importá-lo de novo; se repetir, "
+    "o detalhe técnico fica no log do aplicativo."
+)
+IMPORT_CAUSE_CATALOG = (
+    "A importação não pôde começar: o catálogo do aplicativo não abriu. Feche "
+    "outras janelas do LMU Telemetry Analyzer e tente de novo."
+)
 STATUS_LAP_LOADED = (
-    "Volta {number} · {time} · {length:.0f} m · {n_corners} curvas · "
-    "carregada em {elapsed:.0f} ms"
+    "Volta {number} · {time} · {length:.0f} m · {n_corners} curvas"
 )
 STATUS_LAP_COMPARED = (
     "Volta {number} · {time} · {gap} s vs {reference} · "
-    "pior perda {loss} s em {loss_at:.0f} m · carregada em {elapsed:.0f} ms"
+    "pior perda {loss} s em {loss_at:.0f} m"
 )
+STATUS_TIMING = "analisada em {elapsed:.0f} ms"
+STATUS_TIMING_TOOLTIP = "Tempo para abrir, analisar e desenhar a volta"
+NOTICE_WARNING = "Atenção"
+NOTICE_ERROR = "Erro"
+NOTICE_DISMISS = "Dispensar aviso"
 STATUS_REFERENCE_LAP = "volta {number}"
 STATUS_REFERENCE_IDEAL = "volta ideal"
-STATUS_NO_SELECTION = "Selecione uma volta na árvore à esquerda."
+STATUS_OPEN_FAILED = (
+    "Não foi possível abrir a sessão. O motivo está no aviso acima dos gráficos."
+)
+STATUS_SESSIONS_FORGOTTEN = (
+    "{n} sessão(ões) removida(s) da lista: o arquivo foi apagado."
+)
+NOTICE_SESSION_FORGOTTEN = (
+    "Esta sessão foi removida da lista: o arquivo dela foi apagado. Se ele foi "
+    "só movido, importe-o do novo local."
+)
+NOTICE_DETAIL_TOOLTIP = "Detalhe técnico:\n{detail}"
+STATUS_NO_SELECTION = (
+    "Essa volta não está mais no catálogo. Atualize o catálogo (F5) e escolha "
+    "a volta de novo."
+)
 STATUS_REFERENCE_PINNED = "Volta {number} fixada como referência."
-STATUS_NO_REFERENCE_PINNED = "Nenhuma volta fixada. Use Exibir ▸ Comparação ▸ Fixar."
+STATUS_NO_REFERENCE_PINNED = (
+    "Nenhuma volta fixada. Abra a volta que deve ser a referência e use "
+    "Exibir ▸ Comparação ▸ Fixar (Ctrl+R)."
+)
+
+# --- Panel states -----------------------------------------------------------
+# What a panel shows when it has nothing to draw: a title that says why, and a
+# line that says what to do next. Three situations reach every panel - no
+# session open, a session opening, a session that failed to open - and some
+# panels have one of their own (a session without GPS has no map).
+STATE_NO_CATALOG_TITLE = "Nenhuma sessão importada"
+STATE_NO_CATALOG_HINT = (
+    "Importe os arquivos .duckdb da pasta Telemetry do Le Mans Ultimate "
+    "(Ctrl+O) para começar."
+)
+STATE_NO_LAP_TITLE = "Nenhuma volta aberta"
+STATE_NO_LAP_CHART_HINT = (
+    "Escolha uma sessão em Sessões (Ctrl+1): a melhor volta dela abre aqui."
+)
+STATE_NO_SESSION_TITLE = "Nenhuma sessão aberta"
+STATE_NO_LAP_LAPS_HINT = (
+    "As voltas da sessão escolhida em Sessões aparecem aqui, com os setores."
+)
+STATE_NO_LAP_CORNERS_HINT = (
+    "Cada curva da volta aberta aparece aqui, com o que ela custou."
+)
+STATE_NO_LAP_DETAIL_TITLE = "Nenhuma curva escolhida"
+STATE_NO_LAP_DETAIL_HINT = "Abra uma volta para ver aqui a curva sob o cursor."
+STATE_NO_LAP_CONSISTENCY_HINT = (
+    "A repetibilidade de cada curva ao longo do stint aparece aqui."
+)
+STATE_NO_LAP_MAP_HINT = (
+    "O traçado da volta aparece aqui, colorido por pedal ou por ganho e perda."
+)
+STATE_NO_LAP_GG_HINT = "O uso da aderência ao longo da volta aparece aqui."
+STATE_OPENING_TITLE = "Abrindo a sessão..."
+STATE_OPENING_HINT = (
+    "Analisando {n} voltas de {track}. Só a primeira volta de cada sessão "
+    "espera por isso; as outras abrem direto."
+)
+STATE_FAILED_TITLE = "A sessão não abriu"
+ERR_OPEN_UNEXPECTED = (
+    "Não foi possível abrir a volta: erro inesperado no aplicativo. Escolha "
+    "outra volta; se repetir, o detalhe técnico fica no log."
+)
+STATE_FAILED_CHART_HINT = (
+    "O motivo está no aviso em vermelho acima. Escolha outra sessão em "
+    "Sessões (Ctrl+1)."
+)
+STATE_FAILED_HINT = "O motivo está no aviso acima dos gráficos."
+STATE_UNDRAWABLE_TITLE = "Esta volta não pode ser desenhada"
+STATE_UNDRAWABLE_CHART_HINT = (
+    "Ela tem dados de menos, como o trecho final de uma gravação. Escolha "
+    "outra volta em Voltas (Ctrl+2)."
+)
+STATE_UNDRAWABLE_HINT = "Escolha outra volta em Voltas (Ctrl+2)."
+STATE_CATALOG_UNREADABLE_TITLE = "O catálogo não pôde ser lido"
+STATE_CATALOG_UNREADABLE_HINT = (
+    "Outra janela do LMU Telemetry Analyzer pode estar com ele aberto. Feche-a "
+    "e tente de novo."
+)
+STATE_RETRY = "Tentar de novo"
 
 # --- Session browser --------------------------------------------------------
 BROWSER_TITLE = "Sessões"
-BROWSER_COLUMN_NAME = "Pista · carro · sessão · volta"
-BROWSER_COLUMN_TIME = "Tempo"
-BROWSER_COLUMN_NOTE = "Situação"
-BROWSER_EMPTY = "Catálogo vazio — use Arquivo ▸ Importar sessão."
+BROWSER_COLUMN_SESSION = "Sessão"
+BROWSER_COLUMN_BEST = "Melhor"
+BROWSER_COLUMN_LAPS = "Voltas"
+BROWSER_EMPTY = "Catálogo vazio: importe uma sessão (Ctrl+O) para começar."
 BROWSER_SESSION_LABEL = "{date} · {type}"
-BROWSER_LAP_LABEL = "Volta {number}"
-BROWSER_N_SESSIONS = "{n} sessões"
-BROWSER_N_LAPS = "{n} voltas"
+BROWSER_GROUP_LABEL = "{track} · {car}"
+BROWSER_GROUP_COUNT = "{n} sessões"
+BROWSER_MARK_REFERENCE = "ref"
+BROWSER_SEARCH_PLACEHOLDER = "Buscar pista, carro, data…  (Ctrl+F)"
+BROWSER_SEARCH_NAME = "Buscar sessões"
+BROWSER_FILTER_ALL_TRACKS = "Pista"
+BROWSER_FILTER_ALL_CARS = "Carro"
+BROWSER_FILTER_ALL_TYPES = "Tipo"
+BROWSER_FILTER_TRACK_NAME = "Filtrar por pista"
+BROWSER_FILTER_CAR_NAME = "Filtrar por carro"
+BROWSER_FILTER_TYPE_NAME = "Filtrar por tipo de sessão"
+BROWSER_LIST_NAME = "Sessões importadas, agrupadas por pista e carro"
+BROWSER_COUNT_ALL = "{total} sessões"
+BROWSER_COUNT_FILTERED = "{shown} de {total} sessões"
+BROWSER_EMPTY_TITLE = "Nenhuma sessão importada"
+BROWSER_EMPTY_HINT = (
+    "Importe os arquivos .duckdb da pasta Telemetry do Le Mans Ultimate "
+    "para começar."
+)
+BROWSER_IMPORT_FILES = "Importar sessão…"
+BROWSER_IMPORT_FOLDER = "Importar pasta…"
+BROWSER_NO_MATCH_TITLE = "Nenhuma sessão encontrada"
+BROWSER_NO_MATCH_HINT = (
+    "Nada corresponde à busca e aos filtros atuais. Limpe os filtros ou "
+    "busque outra palavra."
+)
+BROWSER_CLEAR_FILTERS = "Limpar filtros"
+BROWSER_TOOLTIP_SESSION = "{track} · {car}\n{date} · {type}\n{n} voltas, {comparable} comparáveis"
+BROWSER_TOOLTIP_BEST = "Melhor volta comparável da sessão"
+BROWSER_TOOLTIP_NO_COMPARABLE = "Nenhuma volta comparável nesta sessão"
+BROWSER_TOOLTIP_REFERENCE = "Contém a volta fixada como referência (volta {number})"
+ACTION_FIND_SESSION = "&Buscar sessão"
 
 # --- Chart ------------------------------------------------------------------
 CHART_AXIS_DISTANCE = "Distância (m)"
 CHART_AXIS_TIME = "Tempo (s)"
-CHART_NO_DATA = "Nenhuma volta carregada"
 
 #: Left-axis label of each stacked row. The unit belongs here, never in the
 #: readout, so it is stated once per screen instead of once per sample.
@@ -193,32 +377,47 @@ CHART_ROW_SPEED = "Velocidade (km/h)"
 CHART_ROW_PEDALS = "Pedais (%)"
 CHART_ROW_STEERING = "Volante (%)"
 CHART_ROW_GEAR = "Marcha"
-CHART_ROW_RPM = "Motor (rpm)"
-CHART_ROW_DELTA = "Delta-t (s)"
+CHART_ROW_RPM = "Rotação (rpm)"
+CHART_ROW_DELTA = "Δt (s)"
 
 #: Short names used in the cursor readout, where space is tight.
-CHART_SERIES_SPEED = "vel"
-CHART_SERIES_THROTTLE = "acel"
-CHART_SERIES_BRAKE = "freio"
-CHART_SERIES_STEERING = "volante"
-CHART_SERIES_GEAR = "marcha"
-CHART_SERIES_RPM = "rpm"
-CHART_SERIES_DELTA = "Δt"
+CHART_SERIES_SPEED = "Velocidade · km/h"
+CHART_SERIES_THROTTLE = "Acelerador · %"
+CHART_SERIES_BRAKE = "Freio · %"
+CHART_SERIES_STEERING = "Volante · %"
+CHART_SERIES_GEAR = "Marcha"
+CHART_SERIES_RPM = "Rotação · rpm"
+CHART_SERIES_DELTA = "Δt · s"
 
 CHART_LEGEND_PRIMARY = "Volta {number} · {time}"
 CHART_LEGEND_BENCHMARK = "referência: volta {number} · {time} · {gap} s"
 CHART_LEGEND_NO_BENCHMARK = "sem comparação"
+CHART_KEY_PRIMARY = "Volta {number}"
+CHART_KEY_BENCHMARK = "Ref. · volta {number}"
+CHART_KEY_IDEAL = "Volta ideal"
 
-CHART_READOUT_DISTANCE = "{distance:.0f} m"
-CHART_READOUT_TIME = "{time:.2f} s"
+CHART_READOUT_POSITION = "Posição · m"
+CHART_READOUT_ELAPSED = "Tempo · s"
 CHART_READOUT_SEPARATOR = " · "
+CHART_READOUT_NAME = "Valores no cursor"
+CHART_CHANNELS_NAME = "Canais exibidos nos gráficos"
+CHART_CHIP_SPEED = "Velocidade"
+CHART_CHIP_PEDALS = "Pedais"
+CHART_CHIP_STEERING = "Volante"
+CHART_CHIP_GEAR = "Marcha"
+CHART_CHIP_RPM = "Rotação"
+CHART_CHIP_DELTA = "Δt"
 
 # --- Track map --------------------------------------------------------------
 MAP_TITLE = "Traçado"
-MAP_NO_DATA = "Esta sessão não gravou GPS: o traçado não pode ser desenhado."
+MAP_NO_GPS_TITLE = "Sem traçado nesta sessão"
+MAP_NO_GPS_HINT = (
+    "O jogo não gravou GPS nesta sessão, então o traçado não pode ser "
+    "desenhado. Os gráficos e as tabelas não dependem dele."
+)
 MAP_COLOUR_PEDALS = "Cor: &pedais"
 MAP_COLOUR_DELTA = "Cor: &ganho/perda"
-MAP_SHOW_INTEGRATED = "Sobrepor traçado &reconstruído"
+MAP_SHOW_INTEGRATED = "Sobrepor traçado re&construído"
 
 MAP_LEGEND_BRAKE = "freio"
 MAP_LEGEND_COAST = "inércia"
@@ -242,8 +441,10 @@ MAP_INTEGRATED_UNAVAILABLE = (
 GG_TITLE = "Diagrama g-g"
 GG_AXIS_LATERAL = "Aceleração lateral (g)"
 GG_AXIS_LONGITUDINAL = "Aceleração longitudinal (g)"
-GG_NO_DATA = (
-    "Esta sessão não gravou acelerações: o diagrama g-g não pode ser montado."
+GG_NO_DATA_TITLE = "Sem diagrama g-g nesta volta"
+GG_NO_DATA_HINT = (
+    "A sessão não gravou acelerações, ou a volta tem amostras de menos para o "
+    "diagrama. Os gráficos e as tabelas não dependem dele."
 )
 GG_SUMMARY = (
     "lateral {lateral:.2f} g · frenagem {braking:.2f} g · "
@@ -261,8 +462,11 @@ GG_FILL_TOOLTIP = (
 GG_CURSOR = "{lateral:+.2f} g lat · {longitudinal:+.2f} g long · {total:.2f} g total"
 
 # --- Corner table -----------------------------------------------------------
-CORNERS_TITLE = "Curvas"
-CORNERS_EMPTY = "Nenhuma curva detectada nesta volta."
+CORNERS_EMPTY_TITLE = "Nenhuma curva detectada nesta volta"
+CORNERS_EMPTY_HINT = (
+    "A volta não tem uma frenagem seguida de retomada que marque uma curva. "
+    "Escolha outra volta em Voltas (Ctrl+2)."
+)
 
 CORNERS_COLUMN_NAME = "Curva"
 CORNERS_COLUMN_APEX = "Ápice (m)"
@@ -275,6 +479,19 @@ CORNERS_COLUMN_SPEED_DELTA = "ΔV mín (km/h)"
 CORNERS_COLUMN_DELTA = "Δt (s)"
 CORNERS_COLUMN_BEST_LAP = "Melhor volta"
 CORNERS_COLUMN_GAIN = "A ganhar (s)"
+
+#: The bands above the table's columns. The corner card's sections use the same
+#: words, so a figure is filed under the same question in both.
+CORNERS_GROUP_LAP = "Nesta volta"
+CORNERS_GROUP_REFERENCE = "Contra a referência"
+CORNERS_GROUP_IDEAL = "Contra a volta ideal"
+
+#: Before the name of the corner that costs the lap the most, in the table and
+#: on the card: a mark that is not a colour.
+COSTLIEST_MARK = "▸"
+COSTLIEST_IDEAL = "{seconds} s a ganhar contra a volta ideal"
+COSTLIEST_COMPARISON = "{seconds} s perdidos para a referência"
+CORNERS_TOOLTIP_COSTLIEST = "{mark} A curva que mais custa nesta volta: {cost}."
 
 CORNERS_TOOLTIP_NAME = (
     "Clique duas vezes para nomear a curva. O nome fica gravado por pista e "
@@ -313,17 +530,23 @@ CONSISTENCY_TITLE = "Consistência"
 CONSISTENCY_TAB = "Consistência"
 CORNERS_TAB = "Curvas"
 
+CONSISTENCY_UNAVAILABLE_TITLE = "Voltas de menos neste stint"
 CONSISTENCY_UNAVAILABLE = (
     "A consistência precisa de pelo menos três voltas comparáveis no mesmo "
     "stint. Dispersão medida em menos que isso não significa nada."
 )
+CONSISTENCY_UNAVAILABLE_OTHER_STINT = (
+    "A consistência precisa de pelo menos três voltas comparáveis no mesmo "
+    "stint. Escolha outro stint acima."
+)
 CONSISTENCY_SUMMARY = (
-    "{n_laps} voltas · mediana {median} · σ dos tempos {std:.3f} s · "
-    "{gain:.2f} s/volta disponíveis"
+    "{n_laps} voltas · mediana {median} · σ dos tempos {std} s · "
+    "{gain} s/volta disponíveis"
 )
 CONSISTENCY_STINT = "Stint {number} ({n_laps} voltas)"
-CONSISTENCY_EXCLUDED = "Fora da medição: {laps}"
-CONSISTENCY_EXCLUDED_TOO_SLOW = "volta {number} ({excess:+.3f} s da mediana)"
+CONSISTENCY_EXCLUDED = "fora da medição: {laps}"
+CONSISTENCY_SUMMARY_WITH_EXCLUDED = "{summary} · {excluded}"
+CONSISTENCY_EXCLUDED_TOO_SLOW = "volta {number} ({excess} s da mediana)"
 CONSISTENCY_EXCLUDED_TOO_FEW = "volta {number} (stint curto demais)"
 
 CONSISTENCY_COLUMN_CORNER = "Curva"
@@ -349,11 +572,21 @@ CONSISTENCY_TOOLTIP_TIME_LOST = (
     "de ápice."
 )
 
+#: What the lap-by-lap plot shows: the full name, on its axis and for screen
+#: readers, and the chip, worded like the table's columns. Both carry the unit.
 CONSISTENCY_METRIC_BRAKING = "Ponto de frenagem (m)"
 CONSISTENCY_METRIC_SPEED = "Velocidade mínima (km/h)"
 CONSISTENCY_METRIC_THROTTLE = "Retomada do acelerador (m)"
+CONSISTENCY_CHIP_BRAKING = "Frenagem (m)"
+CONSISTENCY_CHIP_SPEED = "V mín (km/h)"
+CONSISTENCY_CHIP_THROTTLE = "Acelerador (m)"
+CONSISTENCY_UNIT_M = "m"
+CONSISTENCY_UNIT_KMH = "km/h"
+CONSISTENCY_METRIC_NAME = "Medida no gráfico volta a volta"
+CONSISTENCY_STINT_NAME = "Stint"
+CONSISTENCY_STINT_TOOLTIP = "Voltas {first} a {last}. A consistência é medida dentro de um stint."
 CONSISTENCY_PLOT_AXIS_LAP = "Volta"
-CONSISTENCY_PLOT_TITLE = "{corner} · média {mean:.1f} · σ {std:.1f}"
+CONSISTENCY_PLOT_TITLE = "{corner} · média {mean} {unit} · σ {std} {unit}"
 CONSISTENCY_PLOT_EMPTY = "Selecione uma curva para ver volta a volta."
 CONSISTENCY_LEGEND_MEAN = "média"
 CONSISTENCY_LEGEND_BAND = "±1σ"
@@ -379,8 +612,33 @@ DIALOG_CSV_FILTER_EXCEL = "CSV para Excel pt-BR (*.csv)"
 
 STATUS_EXPORTING = "Exportando..."
 STATUS_EXPORTED = "Salvo em {path}"
-ERR_EXPORT_FAILED = "Não foi possível salvar: {detail}"
-ERR_EXPORT_NO_LAP = "Nenhuma volta carregada para exportar."
+#: The dialog's sentence; the cause carries the next step.
+ERR_EXPORT_FAILED = "Não foi possível salvar {name}: {cause}"
+EXPORT_CAUSE_PERMISSION = (
+    "a pasta não permite gravação, ou o arquivo está aberto em outro programa. "
+    "Feche o arquivo (no Excel ou no leitor de PDF) ou escolha outra pasta, e "
+    "exporte de novo."
+)
+EXPORT_CAUSE_DISK_FULL = (
+    "não há espaço livre no disco. Libere espaço ou escolha outro disco, e "
+    "exporte de novo."
+)
+EXPORT_CAUSE_NO_FOLDER = (
+    "a pasta escolhida não existe mais. Escolha outra pasta e exporte de novo."
+)
+EXPORT_CAUSE_UNEXPECTED = (
+    "erro inesperado ao gerar o arquivo. Exporte de novo; se repetir, o "
+    "detalhe técnico fica no log do aplicativo."
+)
+#: scripts/export_session.py, when no lap of the file can be analysed.
+EXPORT_NO_ANALYSABLE_LAP = (
+    "Nenhuma volta desta sessão tem dados suficientes para ser analisada. "
+    "Escolha outro arquivo."
+)
+ERR_EXPORT_NO_LAP = (
+    "Nada para exportar: nenhuma volta está aberta. Escolha uma sessão em "
+    "Sessões (Ctrl+1) e exporte de novo."
+)
 
 # --- CSV column headers -----------------------------------------------------
 CSV_DISTANCE = "distancia_m"
@@ -490,8 +748,12 @@ ANON_SAME_PATH = (
 
 # --- Panels -----------------------------------------------------------------
 MENU_PANELS = "&Painéis"
-DOCK_CORNERS = "Curvas e consistência"
+DOCK_CORNERS = "Curvas"
+DOCK_CONSISTENCY = "Consistência"
+DOCK_LAPS = "Voltas"
+DOCK_DETAIL = "Curva selecionada"
 TOOLBAR_MAIN = "Barra de ferramentas"
+TOOLBAR_HEADER = "Resumo da sessão"
 #: Short forms for the toolbar, where the menu's full wording would push the
 #: last buttons into the overflow menu. The menu keeps the full text.
 TOOLBAR_COMPARE_BEST = "Melhor da sessão"
@@ -536,10 +798,6 @@ CATALOG_SECTION_TRACKS = "PISTAS"
 CATALOG_TRACK_LENGTH_UNKNOWN = "comprimento desconhecido"
 
 # --- Channels ---------------------------------------------------------------
-ERR_CHANNEL_NOT_FOUND = (
-    "O canal '{channel}' não foi gravado nesta sessão. "
-    "O recurso que depende dele foi desativado."
-)
 WARN_UNKNOWN_CHANNEL_FORMAT = (
     "A tabela '{table}' tem um formato de colunas desconhecido ({columns}) "
     "e será ignorada."
@@ -550,10 +808,6 @@ WARN_CHANNEL_WITHOUT_TABLE = (
 WARN_TABLE_WITHOUT_CATALOG = (
     "A tabela '{table}' tem dados mas não aparece no catálogo de canais. "
     "Frequência e unidade são desconhecidas."
-)
-ERR_INVALID_FREQUENCY = (
-    "O canal '{channel}' declara uma frequência inválida ({frequency}). "
-    "Não é possível reconstruir a base de tempo dele."
 )
 
 # --- Units ------------------------------------------------------------------
@@ -640,3 +894,104 @@ def session_type_label(code: str) -> str:
         "T": SESSION_TYPE_TEST,
     }
     return labels.get(code.upper(), SESSION_TYPE_UNKNOWN.format(code=code))
+
+# --- Session header ---------------------------------------------------------
+HEADER_EMPTY = (
+    "Nenhuma volta aberta. Escolha uma sessão em Sessões (Ctrl+1) ou importe "
+    "uma (Ctrl+O)."
+)
+HEADER_OPENING = "Abrindo {track}..."
+HEADER_FAILED = "A sessão não abriu. O motivo está no aviso acima dos gráficos."
+HEADER_UNDRAWABLE = (
+    "Volta {number}: dados de menos para desenhar. Escolha outra volta em "
+    "Voltas (Ctrl+2)."
+)
+HEADER_LAP = "Volta {number}"
+HEADER_REFERENCE = "Referência"
+HEADER_REFERENCE_NONE = "sem comparação"
+HEADER_REFERENCE_LAP = "volta {number} · {time}"
+HEADER_REFERENCE_IDEAL = "volta ideal · {time}"
+HEADER_DELTA = "Diferença"
+HEADER_BEST = "Melhor da sessão"
+HEADER_BEST_VALUE = "{time} · volta {number}"
+HEADER_IDEAL = "Volta ideal"
+HEADER_IDEAL_VALUE = "{time} ({gain} s)"
+HEADER_SECTOR = "S{n}"
+HEADER_SECTOR_TOOLTIP = "Setor {n}: {time} · melhor da sessão {best} ({gap} s)"
+HEADER_SECTOR_BEST_TOOLTIP = "Setor {n}: {time} · melhor setor da sessão"
+HEADER_DELTA_TOOLTIP = (
+    "Tempo da volta aberta menos o da referência. Negativo: a volta aberta é "
+    "mais rápida."
+)
+
+# --- Lap list ---------------------------------------------------------------
+LAPS_COLUMN_LAP = "Volta"
+LAPS_COLUMN_TIME = "Tempo"
+LAPS_COLUMN_SECTOR = "S{n}"
+LAPS_COLUMN_GAP = "Δ melhor"
+LAPS_COLUMN_STATUS = "Situação"
+LAPS_SUMMARY = "{n} voltas · {comparable} comparáveis · melhor {best}"
+LAPS_MARK_BEST = "melhor"
+LAPS_MARK_REFERENCE = "ref"
+LAPS_TOOLTIP_BEST = "Melhor volta comparável da sessão"
+LAPS_TOOLTIP_REFERENCE = "Volta de referência da comparação atual"
+LAPS_TOOLTIP_SECTOR_BEST = "Melhor setor da sessão"
+LAPS_TOOLTIP_ROW = "Clique para abrir a volta."
+
+# --- Corner detail ----------------------------------------------------------
+DETAIL_APEX = "Ápice em {distance} m · janela {start}–{end} m"
+DETAIL_SECTION_LAP = CORNERS_GROUP_LAP
+DETAIL_SECTION_REFERENCE = CORNERS_GROUP_REFERENCE
+DETAIL_SECTION_IDEAL = CORNERS_GROUP_IDEAL
+#: The card's flag on the corner the table marks: the same rule, the same mark.
+DETAIL_COSTLIEST = "{mark} A curva que mais custa · {cost}"
+DETAIL_MIN_SPEED = "V mín"
+DETAIL_ENTRY_SPEED = "V entrada"
+DETAIL_BRAKING = "Frenagem"
+DETAIL_BRAKING_POINT = "Ponto de frenagem"
+DETAIL_THROTTLE = "Retomada"
+DETAIL_TRAIL = "Trail braking"
+DETAIL_COASTING = "Inércia"
+DETAIL_SPEED_DELTA = "ΔV mín"
+DETAIL_TIME_DELTA = "Δt na curva"
+DETAIL_GAIN = "A ganhar"
+DETAIL_BEST_LAP = "Melhor volta nesta curva"
+DETAIL_FLAT = "sem frenagem"
+DETAIL_NOT_COMPARING = "Sem comparação ativa."
+DETAIL_KMH = "{value} km/h"
+DETAIL_M = "{value} m"
+DETAIL_AT_M = "em {value} m"
+DETAIL_S = "{value} s"
+DETAIL_LAP = "volta {value}"
+
+# --- Accessible names -------------------------------------------------------
+# What a screen reader says for each main widget. The name says what it is;
+# the description, where the name is not enough, says how to use it.
+A11Y_LAPS_TABLE = "Voltas da sessão aberta"
+A11Y_LAPS_TABLE_DESC = (
+    "Uma linha por volta, na ordem pilotada. As setas escolhem a volta, que "
+    "abre na hora."
+)
+A11Y_CORNERS_TABLE = "Curvas da volta aberta"
+A11Y_CORNERS_TABLE_DESC = (
+    "Uma linha por curva, na ordem da volta. As setas levam o cursor à curva; "
+    "F2 renomeia a curva; Enter amplia o trecho dela nos gráficos."
+)
+A11Y_CONSISTENCY_TABLE = "Consistência de cada curva no stint"
+A11Y_CONSISTENCY_TABLE_DESC = (
+    "Da curva menos repetível para a mais. As setas escolhem a curva do "
+    "gráfico volta a volta."
+)
+A11Y_CONSISTENCY_PLOT = "Gráfico volta a volta da curva escolhida"
+A11Y_CHART = "Gráficos da volta"
+A11Y_CHART_DESC = (
+    "As setas movem o cursor 10 m, ou 100 m com Shift; Page Up e Page Down "
+    "pulam de curva em curva; Home e End vão ao início e ao fim da volta."
+)
+A11Y_CHART_ROW = "Gráfico: {row}"
+A11Y_MAP = "Traçado da volta"
+A11Y_GG = "Diagrama g-g da volta"
+A11Y_DETAIL = "Cartão da curva selecionada"
+A11Y_DETAIL_DESC = "{title}. {subtitle}"
+A11Y_HEADER = "Resumo da volta aberta"
+A11Y_HEADER_ITEM = "{caption}: {value}"

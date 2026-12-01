@@ -148,3 +148,22 @@ def synthetic_session(tmp_path: Path) -> Path:
 
     con.close()
     return path
+
+
+def settle(window, timeout_s: float = 60.0) -> None:
+    """Let a window finish opening a session in the background.
+
+    The first lap of a session is opened off the interface thread
+    (`presentation/session_opener.py`), so a test that asserts on what the
+    window shows waits for it first, running the event loop meanwhile.
+    """
+    import time
+
+    from PySide6 import QtCore
+
+    deadline = time.monotonic() + timeout_s
+    while window.opener.is_running and time.monotonic() < deadline:
+        QtCore.QCoreApplication.processEvents()
+        time.sleep(0.005)
+    QtCore.QCoreApplication.processEvents()
+    assert not window.opener.is_running, "the session did not finish opening"
