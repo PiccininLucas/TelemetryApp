@@ -337,7 +337,7 @@ a light two-pixel ring.
 | ← → | In a row of chips: the previous or next choice |
 
 When a session's clock had to be corrected against `GPS Time`, an amber banner
-says so at the top of the window. That is not decoration — it is the only sign
+says so above the traces. That is not decoration — it is the only sign
 that a recording stall shifted everything after it.
 
 Tests run headless against Qt's `offscreen` platform, so the interface is
@@ -773,7 +773,7 @@ python scripts/import_session.py "data/demo/"
 .venv\Scripts\python.exe main.py
 ```
 
-A Fuji race: seven corners, five comparable laps, and every panel populated. It
+A Fuji race: sixteen official corners, five comparable laps, and every panel populated. It
 was chosen because it exercises the awkward paths as well as the happy one — the
 time base drifted 0.400 s and was corrected, and one lap is 2.2 s off the median
 and is excluded from the consistency measurement with the reason stated.

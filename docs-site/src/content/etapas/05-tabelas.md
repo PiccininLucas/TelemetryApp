@@ -1,6 +1,6 @@
 ---
 titulo: Tabelas de curvas e consistência
-resumo: A curva que mais custa marcada na tabela e no cartão pela mesma regra, colunas agrupadas sob uma faixa no cabeçalho, uma formatação só para todo número e chips no lugar dos combos da consistência.
+resumo: Curva que mais custa marcada pela mesma regra na tabela e no cartão, cabeçalho agrupado, formatação única de números e chips na consistência.
 ordem: 5
 status: concluida
 risco: medio

@@ -9,8 +9,9 @@ const GRUPOS: GrupoTokens[] = [
   { nome: "Texto", tokens: [
     { nome: "TEXT", hex: "#e9eaf5" }, { nome: "TEXT_MUTED", hex: "#9fa2bd" }, { nome: "TEXT_DISABLED", hex: "#5d6080" },
   ]},
-  { nome: "Acento e avisos", tokens: [
-    { nome: "ACCENT", hex: "#8f7cff" }, { nome: "WARNING", hex: "#f0b132" }, { nome: "ERROR", hex: "#e5484d" },
+  { nome: "Acento, foco e avisos", tokens: [
+    { nome: "ACCENT", hex: "#8f7cff" }, { nome: "FOCUS", hex: "#e9eaf5" },
+    { nome: "WARNING", hex: "#f0b132" }, { nome: "ERROR", hex: "#e5484d" },
   ]},
   { nome: "Traçados (cores de dado)", tokens: [
     { nome: "TRACE_REFERENCE", hex: "#4da3ff" }, { nome: "TRACE_COMPARISON", hex: "#f5a524" }, { nome: "TRACE_IDEAL", hex: "#30c48d" },

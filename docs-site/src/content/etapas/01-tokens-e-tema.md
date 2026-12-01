@@ -71,4 +71,4 @@ Contrastes medidos sobre o painel: texto 15,1:1, texto secundário 7,2:1, acento
 ## Fica para outras etapas
 
 - ~~O navegador destaca a melhor volta com o acento violeta, e a lista de voltas com o tom `BEST`.~~ Unificado na etapa 3: os dois usam `BEST`.
-- O mapa no modo perda/ganho usa vermelho/verde sem outra pista além da legenda. Rever junto com a etapa 4.
+- ~~O mapa no modo perda/ganho usa vermelho/verde sem outra pista além da legenda. Rever junto com a etapa 4.~~ Resolvido na etapa 4 (`track_map.LOSS_STYLES`: perder é linha cheia mais grossa conforme a taxa, ganhar é tracejado).

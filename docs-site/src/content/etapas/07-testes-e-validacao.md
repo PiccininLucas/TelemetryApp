@@ -1,6 +1,6 @@
 ---
 titulo: Testes e validação
-resumo: CI verde em Ubuntu e Windows (Python 3.13 e 3.14), decisão sobre testes visuais com rede em três camadas, captura reproduzível de screenshots no demo e correção do recorte do readout.
+resumo: CI verde em Ubuntu e Windows (Python 3.13 e 3.14), rede visual em três camadas, screenshots reproduzíveis no demo e correção do recorte do readout.
 ordem: 7
 status: concluida
 risco: medio

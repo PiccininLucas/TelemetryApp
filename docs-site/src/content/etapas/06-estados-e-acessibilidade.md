@@ -1,6 +1,6 @@
 ---
 titulo: Estados, feedback e acessibilidade
-resumo: Todo painel diz por que está vazio e o que fazer, a sessão que abre avisa antes de bloquear, a importação mostra n de N com cancelar, o fluxo inteiro anda só com teclado, com foco sempre visível, e cada erro traz causa e próximo passo.
+resumo: Estados vazio/abrindo/erro em todos os painéis, abertura em segundo plano, importação com Cancelar, teclado completo com foco visível e erros claros.
 ordem: 6
 status: concluida
 risco: baixo

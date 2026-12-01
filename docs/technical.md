@@ -32,7 +32,7 @@ across a stint, a track map, a g-g diagram, and PNG/CSV/PDF export.
 | Language | Python 3.11+ (developed on 3.14; CI runs 3.13 and 3.14) |
 | UI | PySide6 6.11 + pyqtgraph 0.14 (on-screen), matplotlib + reportlab (export) |
 | Data | DuckDB 1.5 (game files read-only; app catalog), numpy / scipy / pandas |
-| Size | ~12.7 k lines in the package, ~1.8 k in scripts, ~6.6 k in tests |
+| Size | ~16.6 k lines in the package, ~2.0 k in scripts, ~9.2 k in tests |
 | Language of the UI | Portuguese. Code, identifiers, docs: English |
 | Network | None. The application makes no network calls |
 
@@ -69,12 +69,13 @@ python main.py
 | `LMU_TELEMETRY_DATA_DIR` | Where the app keeps its catalog, cache and log. Default `~/.lmu-telemetry` |
 | `LMU_TELEMETRY_CONFIG` | A TOML file of overrides, instead of `config.toml` in the data directory |
 | `LMU_TELEMETRY_DIR` | A folder with real `.duckdb` sessions, for the tests that need one |
-| `QT_QPA_PLATFORM` | `tests/test_ui.py` sets `offscreen` itself via `setdefault` |
+| `QT_QPA_PLATFORM` | The UI test modules set `offscreen` themselves via `setdefault` |
 
 ### Scripts
 
-All scripts put the project root on `sys.path` themselves and run headless
-(nothing but `test_ui` and the GUI imports Qt).
+All scripts put the project root on `sys.path` themselves. The analysis/import/export
+CLI scripts run headless; `bench_open_lap.py`, `bench_charts.py`, `make_icon.py` and
+`capture_screenshots.py` use Qt.
 
 | Script | Purpose |
 |---|---|
@@ -87,18 +88,20 @@ All scripts put the project root on `sys.path` themselves and run headless
 | `make_long_session.py` | A session N times as long, made of a recorded one (the demo by default) played back to back, `GPS Time` and event `ts` shifted so the clock stays continuous. For timing what grows with the session |
 | `bench_open_lap.py` | Time `MainWindow.show_lap` stage by stage (open, lap, session, compose, draw, the "opening" notice) on the demo and on a long session, in a throwaway data directory |
 | `bench_charts.py` | Time the trace stack (load, paint, cursor, pan) on a Le Mans-sized lap; run before and after touching the charts |
+| `capture_screenshots.py` | Capture `docs/screenshots/{main-window,ideal-lap,consistency}.png` from `data/demo/` in an isolated temp directory with real fonts (`QT_QPA_PLATFORM=windows`) |
+| `make_icon.py` | Draw `assets/app.ico` (seven sizes) from the theme's surface and accent |
 | `expected_schema.py` | The *hypothesis* the schema report compares against. Imported by nothing in the package (enforced by a test) |
 
 ### Tests
 
-507 test cases in `tests/` (22 modules, many parametrised). Most build a synthetic DuckDB file or a
+1211 test cases in `tests/` (35 modules, many parametrised). Most build a synthetic DuckDB file or a
 synthetic lap (`tests/synthetic.py`, a rectangular circuit with known
 properties) and run anywhere. Five modules use a real session when one is found
 (`conftest.find_real_session`, which looks at `LMU_TELEMETRY_DIR`, then
 `D:\SteamLibrary\...` and `C:\Program Files (x86)\Steam\...`) and skip otherwise.
 `pytest.ini` turns every warning into an error except `DeprecationWarning`.
 
-CI (`.github/workflows/tests.yml`): ubuntu, Python 3.13 and 3.14, `pytest -q`.
+CI (`.github/workflows/tests.yml`): `ubuntu-latest` and `windows-latest`, Python 3.13 and 3.14, `pytest -q`.
 
 ### Packaging (`LMU Telemetry.exe`)
 
@@ -135,7 +138,7 @@ a desktop shortcut. Output: `dist/LMU Telemetry/` - a one-folder, windowed build
 ## 3. Repository map
 
 ```
-main.py                     entry point: logging → QApplication → theme → MainWindow (also of the .exe)
+main.py                     entry point: logging → QApplication → qt_translation → theme → MainWindow (also of the .exe)
 config/defaults.toml        every numeric threshold of ingest/analysis
 assets/app.ico              application icon (scripts/make_icon.py)
 packaging/                  lmu_telemetry.spec - the PyInstaller build (scripts/build_exe.ps1)
@@ -176,7 +179,8 @@ lmu_telemetry/
     export/                   charts.py (matplotlib), tables.py (CSV), report.py (PDF), anonymise.py
   presentation/             PySide6
     main_window (composition only), lap_view, window_actions, exporting,
-    session_state, import_worker, status_line, notice_banner, session_browser,
+    session_state, session_opener, import_worker, qt_translation, status_line,
+    notice_banner, panel_state, focus_ring, table_filling, session_browser,
     plotting, chart_widgets, chart_panel, track_map, gg_panel, corner_table,
     grouped_header, consistency_panel, chip_group, theme,
     session_header, lap_list, corner_detail
@@ -255,6 +259,7 @@ Public surface:
 | `analyse_session(session, …, corner_references)` | `SessionAnalysis` — all comparable laps + ideal lap + consistency + stints |
 | `delta_between(reference, lap)` / `delta_against_ideal(ideal, lap)` | `delta.DeltaResult` |
 | `corner_rows(analysis, benchmark, ideal)` | `list[CornerRow]` for the table and CSV |
+| `costliest_corner(rows)` | `CostliestCorner \| None` — single rule shared by the table and corner card |
 | `friction_envelope`, `transition_quality` | g-g results |
 | `track_paths`, `align_paths`, `compare_track_paths` | GPS and integrated paths |
 | `pedal_states`, `loss_classes_on` | per-metre class arrays that colour the map |
@@ -913,13 +918,15 @@ literal and no `setStyleSheet`**. The print palette in `infrastructure/export/`
   is the tooltip), the channel chips (the window's `commands.channels` actions
   via `set_channel_actions`, short `RowSpec.chip` names), and the readout - one
   `ReadoutCell` per quantity with a minimum width from its widest figure
-  (`Series.widest`), so the row holds still. `ChartStack.readout_at(x)` returns
-  the figures as data.
+  (`Series.widest`), so the row holds still. `_fit_chrome()` refits the strip's
+  fixed height on `showEvent` and `show_laps`, so a lap arriving after the window
+  opens (background opening or an empty catalog) never clips the readout.
+  `ChartStack.readout_at(x)` returns the figures as data.
 - `chart_panel`, `track_map` and `gg_panel` take numpy arrays and labels, not
   sessions, so they are testable with tiny arrays.
 - `theme.apply` must run **before** any widget is built (pyqtgraph reads its
   globals at construction). Fixed left-axis width keeps stacked rows aligned.
-- **All user-visible text is in `shared/strings.py`** (~620 lines). The one-way
+- **All user-visible text is in `shared/strings.py`** (~1000 lines). The one-way
   rule: strings is a leaf. Adding UI text means adding a constant there.
 - **`formatting.py` is the one place a number becomes text.** `format_lap_time`
   (m:ss.mmm), `format_sector_time`, `format_seconds(s, decimals=3)` (a time,
@@ -949,9 +956,9 @@ No Qt imports (matplotlib is forced to Agg), so it runs in CI or over SSH.
 
 The exports **redraw** with matplotlib instead of screenshotting pyqtgraph, so the
 unit conversions must stay shared to keep exported numbers equal to on-screen ones.
-`ReportContext` holds the analysis objects as `object` (to avoid importing
-`pipeline` types into `export`); it is assembled by `exporting.report_context`
-or by `scripts/export_session.py`.
+`ReportContext` carries real analysis types through `TYPE_CHECKING` imports (so
+`export` does not load `pipeline` at runtime); it is assembled by
+`exporting.report_context` or by `scripts/export_session.py`.
 
 ---
 
@@ -961,7 +968,7 @@ or by `scripts/export_session.py`.
 
 The rule is "every numeric threshold lives here". Sections: `ingest`,
 `ingest.time_base`, `laps`, `analysis.{distance,resample,corners,delta,
-ideal_lap,consistency,friction,trackmap}`, `surfaces`. Access:
+ideal_lap,consistency,friction,trackmap}`, `surfaces`, `ui.consistency`. Access:
 `load_config().get("analysis.corners.brake_threshold")` — a missing key raises
 `KeyError` rather than returning `None`.
 
@@ -1160,6 +1167,11 @@ Repeated after uninstalling `pyarrow`: 501 passed (the evidence for D1).
 After the fixes above: **532 passed**. The tests for B1, B2 and P2 were run
 against the old code and fail there. `pytest.ini` promotes warnings to errors, so a green run also means no new
 warning from PySide6 6.11 / numpy 2.5 / pandas 3.0 / DuckDB 1.5 on 3.14.
+
+After the UI redesign (etapas 0–7, 2026-12-01, PR #5): **1211 collected** across
+35 modules (1198 game-independent tests passing in CI on `ubuntu-latest` and
+`windows-latest`, Python 3.13 and 3.14; 13 real-session tests skipping when no
+local game file is available).
 
 ## 14. Recipes for common adjustments
 
