@@ -113,4 +113,40 @@ def test_the_smoke_test_opens_the_demo_and_exits_cleanly(tmp_path):
     assert result.returncode == 0, log
     assert "Smoke test passed" in log
     assert "Loaded " in log            # the demo lap was opened, not just the window
+    assert "Qt translation loaded" in log
     assert shot.is_file() and shot.stat().st_size > 0
+
+
+def test_qt_s_own_words_are_in_portuguese():
+    """A message box's "Show Details...", a field's "Copy": Qt's words, which
+    the application's strings do not cover."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtCore, QtWidgets
+
+    from lmu_telemetry.presentation.qt_translation import install_qt_translation
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    translator = install_qt_translation(app)
+    try:
+        assert translator is not None
+        assert QtCore.QCoreApplication.translate(
+            "QMessageBox", "Show Details...") == "Mostrar detalhes..."
+        assert QtCore.QCoreApplication.translate("QPlatformTheme", "Cancel") == "Cancelar"
+    finally:
+        if translator is not None:
+            app.removeTranslator(translator)
+
+
+def test_a_configuration_mistake_names_what_to_fix():
+    """The sentence says what to do; the key that is wrong is shown under it."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtWidgets
+
+    import main
+    from lmu_telemetry.shared import strings
+    from lmu_telemetry.shared.errors import ConfigError
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    box = main.config_error_box(ConfigError("Chave desconhecida: analysis.corners.foo"))
+    assert box.text() == strings.ERR_CONFIG_INVALID
+    assert "analysis.corners.foo" in box.informativeText()

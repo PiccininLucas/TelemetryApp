@@ -18,6 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
+from tests.conftest import settle  # noqa: E402
 from lmu_telemetry.presentation import lap_view, theme  # noqa: E402
 from lmu_telemetry.presentation.chart_panel import AxisMode  # noqa: E402
 from lmu_telemetry.presentation.import_worker import ImportRunner  # noqa: E402
@@ -304,6 +305,7 @@ def demo_window(qt_app, tmp_path, monkeypatch):
     )
     window = MainWindow(build_gateways(), settings)
     window.show()
+    settle(window)
     yield window
     window.close()
 

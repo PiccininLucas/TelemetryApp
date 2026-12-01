@@ -98,6 +98,7 @@ from lmu_telemetry.infrastructure.storage import paths  # noqa: E402
 from lmu_telemetry.shared import strings  # noqa: E402
 from lmu_telemetry.presentation import theme  # noqa: E402
 from lmu_telemetry.presentation.main_window import MainWindow  # noqa: E402
+from lmu_telemetry.presentation.qt_translation import install_qt_translation  # noqa: E402
 
 
 def _smoke_test(argv: list[str]) -> tuple[bool, Path | None]:
@@ -109,6 +110,17 @@ def _smoke_test(argv: list[str]) -> tuple[bool, Path | None]:
     return True, (Path(following) if following and not following.startswith("-") else None)
 
 
+def config_error_box(exc: ConfigError) -> QtWidgets.QMessageBox:
+    """The dialog for a configuration file with a mistake: what to do in the
+    sentence, and under it which key or line is wrong - the one technical
+    detail the user needs, since it is theirs to fix."""
+    box = QtWidgets.QMessageBox(
+        QtWidgets.QMessageBox.Icon.Critical, strings.APP_NAME, strings.ERR_CONFIG_INVALID
+    )
+    box.setInformativeText(str(exc))
+    return box
+
+
 def main(argv: list[str] | None = None) -> int:
     # The log file lives with the application's other data, so a session that
     # misbehaves can be reported together with the warnings it produced.
@@ -117,6 +129,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(argv if argv is not None else sys.argv)
     smoke_test, screenshot = _smoke_test(argv)
     app = QtWidgets.QApplication(argv)
+    # Qt's own words - a message box's buttons, a field's context menu - in
+    # the interface's language. First, so the configuration error below is
+    # translated too.
+    install_qt_translation(app)
     # QSettings keys the saved window layout on both names.
     app.setOrganizationName("LMU Telemetry")
     app.setApplicationName(strings.APP_NAME)
@@ -131,9 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         load_config()
     except ConfigError as exc:
         logging.getLogger(__name__).error("Invalid configuration: %s", exc)
-        QtWidgets.QMessageBox.critical(
-            None, strings.APP_NAME, strings.ERR_CONFIG_INVALID.format(detail=exc)
-        )
+        config_error_box(exc).exec()
         return 2
 
     # Before any widget is built: pyqtgraph reads its globals at construction.
@@ -142,8 +156,11 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(build_gateways())
     window.show()
     if smoke_test:
-        # The window opened the default lap while it was built; give the event
-        # loop a moment to paint it, then leave.
+        # The window asked for the default lap while it was built, and the
+        # session opens in the background: wait for it (at most half a
+        # minute), give the event loop a moment to paint, then leave.
+        deadline = QtCore.QDeadlineTimer(30_000)
+
         def finish() -> None:
             if screenshot is not None:
                 window.grab().save(str(screenshot))
@@ -151,7 +168,13 @@ def main(argv: list[str] | None = None) -> int:
             window.close()
             app.quit()
 
-        QtCore.QTimer.singleShot(1500, finish)
+        def wait_for_lap() -> None:
+            if window.opener.is_running and not deadline.hasExpired():
+                QtCore.QTimer.singleShot(100, wait_for_lap)
+                return
+            QtCore.QTimer.singleShot(500, finish)
+
+        QtCore.QTimer.singleShot(100, wait_for_lap)
     return app.exec()
 
 

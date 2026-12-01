@@ -18,7 +18,7 @@ view itself changes (pan, zoom, new data). See `scripts/bench_charts.py`.
 from __future__ import annotations
 
 import pyqtgraph as pg
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from lmu_telemetry.presentation import theme
 
@@ -51,6 +51,11 @@ def make_plot(
     plot = pg.PlotWidget()
     plot.setBackground(theme.PLOT_BACKGROUND)
     plot.setMenuEnabled(False)
+    # The drawing surface hands its focus to the plot anyway; left focusable,
+    # Windows' accessibility tree listed it as a focusable element with no
+    # name - a blank stop for a screen reader. A click still focuses the plot
+    # (Qt walks up to the first parent that takes click focus).
+    plot.viewport().setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
     if not axes:
         plot.hideAxis("left")
         plot.hideAxis("bottom")

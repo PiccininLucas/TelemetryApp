@@ -17,6 +17,7 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
+from tests.conftest import settle  # noqa: E402
 from lmu_telemetry.application.pipeline import CornerRow  # noqa: E402
 from lmu_telemetry.domain.models import Corner, Lap, LapFlag  # noqa: E402
 from lmu_telemetry.presentation import theme  # noqa: E402
@@ -378,6 +379,7 @@ def demo_window(qt_app, tmp_path, monkeypatch):
     )
     window = MainWindow(build_gateways(), settings)
     window.show()
+    settle(window)
     yield window
     window.close()
 
@@ -435,3 +437,13 @@ def test_a_lap_that_cannot_be_drawn_keeps_the_lap_list(demo_window):
     assert window.lap_list.table.rowCount() == len(laps)
     assert not window.lap_list.table.isHidden()
     assert not window.header.placeholder.isHidden()
+
+
+def test_each_header_figure_says_what_it_is(qt_app):
+    """The figures are selectable, so a screen reader can land on one alone:
+    it hears "Diferença: -0.300", not "-0.300"."""
+    header = SessionHeader()
+    header.show_summary(_summary())
+    assert header.delta.value.accessibleName() == strings.A11Y_HEADER_ITEM.format(
+        caption=strings.HEADER_DELTA, value=header.delta.value.text())
+    assert header.lap.value.accessibleName().startswith(header.lap.caption.text())

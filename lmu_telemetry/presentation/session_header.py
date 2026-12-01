@@ -107,6 +107,10 @@ class _Stat(QtWidgets.QWidget):
 
     def set(self, text: str, *, tone: theme.Tone | None = None, tooltip: str = "") -> None:
         self.value.setText(text)
+        # Selectable, so a screen reader can land on the figure alone: it
+        # says what the figure is, not just "-0.310".
+        self.value.setAccessibleName(strings.A11Y_HEADER_ITEM.format(
+            caption=self.caption.text(), value=text))
         theme.set_tone(self.value, tone)
         self.setToolTip(tooltip)
 

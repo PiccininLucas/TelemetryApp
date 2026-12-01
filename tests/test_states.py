@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +24,7 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
+from tests.conftest import settle  # noqa: E402
 from lmu_telemetry.infrastructure.ingest import duckdb_reader  # noqa: E402
 from lmu_telemetry.presentation import exporting, lap_view, theme  # noqa: E402
 from lmu_telemetry.presentation.chart_panel import ChartStack, LapTrace  # noqa: E402
@@ -139,36 +141,109 @@ def test_the_window_starts_on_the_session_list(demo_window):
 # --- opening a session ----------------------------------------------------------------
 
 
+class _GatedLoader:
+    """A session loader whose files wait for a go-ahead, so an opening can be
+    caught in the middle."""
+
+    def __init__(self, loader) -> None:
+        self._loader = loader
+        self.release = threading.Event()
+        self.loaded: list = []
+
+    def load(self, path):
+        self.release.wait(20.0)
+        session = self._loader.load(path)
+        self.loaded.append(session)
+        return session
+
+
+def _gate(window) -> _GatedLoader:
+    gate = _GatedLoader(window.opener._loader)
+    window.opener._loader = gate
+    return gate
+
+
 @needs_demo
-def test_opening_a_session_paints_its_state_before_the_analysis(demo_window, monkeypatch):
-    """The analysis holds the interface thread, so "Abrindo a sessão..." must
-    already be on screen - painted, not queued - when it starts."""
+def test_a_session_opens_off_the_interface_thread(demo_window):
+    """The first lap of a session waits for the whole session's analysis -
+    1.4 s at 105 laps - and the window answers meanwhile: it says what it is
+    doing, its event loop runs, and the lap comes when the work is done."""
     window = demo_window
     selection = window._selection
     window._sessions.close_all()
+    gate = _gate(window)
     state = window.chart.placeholder
-    before = state.paint_count
-    seen = {}
-    compose = lap_view.compose
+    try:
+        window.show_lap(selection)
+        assert window.opener.is_running
+        assert window._current is None
+        assert state.isVisible() and state.title.text() == strings.STATE_OPENING_TITLE
+        n = window.browser.comparable_count(selection.session_id)
+        assert str(n) in state.hint.text() and selection.track_name in state.hint.text()
+        assert str(n) in window.statusBar().currentMessage()
+        assert window.lap_list.placeholder.title.text() == strings.STATE_OPENING_TITLE
+        assert window.cursor().shape() == QtCore.Qt.CursorShape.BusyCursor
+        # The interface thread is free: a timer fires, a panel can be closed.
+        ticked: list[bool] = []
+        QtCore.QTimer.singleShot(0, lambda: ticked.append(True))
+        assert _wait(lambda: bool(ticked), 5.0)
+        window.dock_gg.close()
+        assert not window.dock_gg.isVisible()
+        assert window.opener.is_running
+    finally:
+        gate.release.set()
+    settle(window)
+    assert window._current is not None and window._current.selection == selection
+    assert state.isHidden()
+    assert window.cursor().shape() != QtCore.Qt.CursorShape.BusyCursor
+    assert window.status.timing.text()          # the wait is in the timing figure
 
-    def spy(*args, **kwargs):
-        seen.update(title=state.title.text(), hint=state.hint.text(),
-                    visible=state.isVisible(), painted=state.paint_count,
-                    status=window.statusBar().currentMessage(),
-                    lap_list=window.lap_list.placeholder.title.text())
-        return compose(*args, **kwargs)
 
-    monkeypatch.setattr(lap_view, "compose", spy)
+@needs_demo
+def test_the_lap_asked_for_last_is_the_one_shown(qt_app, tmp_path, monkeypatch):
+    """Two sessions picked in quick succession: the first one's opening is not
+    wasted - it lands in the pool - but the second is the one on screen."""
+    from lmu_telemetry.infrastructure.storage import importer
+    from scripts.make_long_session import make_long_session
+
+    window = _make_window(tmp_path, monkeypatch, import_demo=True)
+    try:
+        other = make_long_session(DEMO_FILES[0], tmp_path / "other", repeat=1)
+        importer.import_session_file(other)
+        window.reload_catalog()
+        sessions = sorted(window.browser._sessions, key=lambda session: session.started_at)
+        first, second = (
+            window.browser._default_lap_of(session.session_id) for session in sessions)
+        assert first.session_id != second.session_id
+        window._sessions.close_all()
+        gate = _gate(window)
+
+        window.show_lap(first)
+        window.show_lap(second)               # while the first is still opening
+        assert window.opener.is_running and window.opener.selection == first
+        gate.release.set()
+        settle(window)
+        assert window._current.selection == second
+        assert window._sessions.peek(first.session_id) is not None
+    finally:
+        window.close()
+
+
+@needs_demo
+def test_closing_while_a_session_opens_closes_its_file(demo_window):
+    window = demo_window
+    selection = window._selection
+    window._sessions.close_all()
+    gate = _gate(window)
     window.show_lap(selection)
-
-    assert seen["title"] == strings.STATE_OPENING_TITLE
-    assert seen["visible"] and seen["painted"] > before
-    n = window.browser.comparable_count(selection.session_id)
-    assert str(n) in seen["hint"] and selection.track_name in seen["hint"]
-    assert str(n) in seen["status"]
-    assert seen["lap_list"] == strings.STATE_OPENING_TITLE
-    # And it gives way to the lap.
-    assert state.isHidden() and window._current is not None
+    assert window.opener.is_running
+    threading.Timer(0.2, gate.release.set).start()
+    window.close()                            # waits for the file in hand
+    assert not window.opener.is_running
+    assert len(window._sessions) == 0
+    (session,) = gate.loaded
+    with pytest.raises(Exception):
+        session.connection.execute("SELECT 1")    # handed back closed
 
 
 @needs_demo
@@ -221,6 +296,7 @@ def _open(tmp_path):
     settings = QtCore.QSettings(str(tmp_path / "l.ini"), QtCore.QSettings.Format.IniFormat)
     window = MainWindow(build_gateways(), settings)
     window.show()
+    settle(window)
     return window
 
 
@@ -468,7 +544,8 @@ def test_the_window_shows_the_run_and_ends_with_a_summary(empty_window, tmp_path
     assert box.text() == strings.IMPORT_FAILED_SUMMARY.format(n=1, total=2)
     assert box.informativeText() == f"{broken.name}: {strings.ERR_FILE_NOT_DUCKDB}"
     assert "not a valid DuckDB" in box.detailedText()
-    assert window._current is not None             # the imported session opened
+    settle(window)                                 # the imported session opens
+    assert window._current is not None
 
 
 def test_cancel_from_the_status_bar_asks_once(qt_app):

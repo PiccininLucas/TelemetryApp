@@ -20,6 +20,7 @@ import pytest  # noqa: E402
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
+from tests.conftest import settle  # noqa: E402
 from lmu_telemetry.composition import build_gateways  # noqa: E402
 from lmu_telemetry.infrastructure.storage import paths  # noqa: E402
 from lmu_telemetry.presentation import theme  # noqa: E402
@@ -71,6 +72,7 @@ def _make_window(tmp_path, monkeypatch, *, import_demo: bool):
     window.show()
     window.activateWindow()
     QTest.qWaitForWindowActive(window, 2000)
+    settle(window)
     return window
 
 
@@ -125,6 +127,7 @@ def test_the_main_flow_by_keyboard_only(qt_app, tmp_path, monkeypatch):
         assert not window.status.import_progress.isHidden()
         assert _wait(lambda: not window.importer.is_running)
         assert window.status.import_progress.isHidden()
+        settle(window)                     # its first lap opens in the background
         assert window._current is not None, "the imported session's best lap opens"
 
         # Choose a session and a lap: Ctrl+1 into the list, Ctrl+2 into the laps.
@@ -425,13 +428,22 @@ def _spoken_name(widget: QtWidgets.QWidget) -> str:
 
 
 @needs_demo
-def test_every_widget_the_keyboard_reaches_has_a_name(demo_window):
+def test_every_focusable_widget_has_a_name(demo_window):
+    """Windows' accessibility tree (UI Automation, what NVDA and Narrator
+    read) lists as focusable every widget whose focus policy is not NoFocus -
+    by Tab or only by click, with a focus proxy or not. A focusable widget
+    without a name is a blank stop for a screen reader; checked against the
+    real tree on 01/12/2026, where the plots' drawing surfaces were six such.
+
+    What is on screen, as the tree has it: a hidden empty state has no title
+    until it is given one, and `test_states` holds that every shown one is
+    named by its title."""
     window = demo_window
     missing, checked = [], 0
     for widget in window.findChildren(QtWidgets.QWidget):
-        if widget.window() is not window or widget.focusProxy() is not None:
+        if widget.window() is not window or not widget.isVisible():
             continue
-        if not widget.focusPolicy() & QtCore.Qt.FocusPolicy.TabFocus:
+        if widget.focusPolicy() == QtCore.Qt.FocusPolicy.NoFocus:
             continue
         if widget.objectName() in UNNAMED_ALLOWED:
             continue

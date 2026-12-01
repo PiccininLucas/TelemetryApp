@@ -307,9 +307,10 @@ cannot be imported is listed with the reason and what to do about it.
 
 The window opens on the fastest comparable lap of the most recent session, which
 is almost always the lap you just drove. The first lap of a session takes about
-half a second, because every comparable lap of it is analysed then, and the
-panels say "Abrindo a sessão…" while it happens. The file stays open, so other
-laps of the same session open in about a quarter of a second.
+half a second (a second and a half for three hours of racing at Fuji), because every
+comparable lap of it is analysed then; that runs in the background, the panels
+say "Abrindo a sessão…", and the window stays usable meanwhile. The file stays
+open, so other laps of the same session open in about a quarter of a second.
 
 Every panel says why it is empty and what to do next, and a session that cannot
 be opened says why (in use by the game, not a recording, cut short) in a red

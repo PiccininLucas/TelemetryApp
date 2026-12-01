@@ -57,6 +57,12 @@ try {
         Write-Host $log
         throw "O .exe não abriu a volta do demo (código $($process.ExitCode))."
     }
+    # The translations are collected by PyInstaller's Qt hook, not by the spec:
+    # checked here, where a missing one would otherwise go unnoticed.
+    if ($log -notmatch "Qt translation loaded") {
+        Write-Host $log
+        throw "O .exe não carregou a tradução do Qt (qtbase_pt_BR)."
+    }
 }
 finally {
     Remove-Item Env:\LMU_TELEMETRY_DATA_DIR -ErrorAction SilentlyContinue

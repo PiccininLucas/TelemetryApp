@@ -114,6 +114,11 @@ a desktop shortcut. Output: `dist/LMU Telemetry/` - a one-folder, windowed build
   `%USERPROFILE%\.lmu-telemetry`, outside the build.
 - **Excluded:** tkinter, PyQt5/6, PySide2, IPython, pytest, pyqtgraph.opengl and
   unused Qt modules (WebEngine, 3D, Multimedia, Quick/QML, Pdf).
+- **Qt's own words in Portuguese:** `presentation/qt_translation.py` installs
+  PySide6's `qtbase_pt_BR.qm` first thing after the `QApplication` exists
+  (message-box buttons, a field's context menu, a dock's buttons). The `.qm`
+  files reach the build through PyInstaller's Qt hook, not the spec, so the
+  build script fails unless the smoke test's log says "Qt translation loaded".
 - **`main.py --smoke-test [png]`** builds the window, lets it open the default lap,
   optionally saves a screenshot, logs "Smoke test passed" and exits 0. The build
   script runs it on the .exe against the demo session imported into a throwaway
@@ -640,6 +645,8 @@ holds that. The work it used to do lives beside it:
 | `import_worker.py` | `ImportWorker` (the work), `ImportRunner` (`window.importer`: one run at a time on a `QThread`, `busy_changed`, `file_started` before each file and `progress` after, `cancel()` that does not wait, `stop()` that does, on close; `last_outcome`), `ImportOutcome`/`ImportFailure` (counts, cached, failures with a user's cause and a developer's detail, cancelled, skipped), `summary_parts`, and `ImportProgress`, the strip in the status bar. |
 | `status_line.py` | `StatusLine` (below). |
 | `notice_banner.py` | `NoticeBanner` (below). |
+| `session_opener.py` | `SessionOpener` (`window.opener`): opens and analyses a session not yet open on a thread of its own and hands the `OpenSession` over (below). |
+| `qt_translation.py` | `install_qt_translation`: Qt's own words in Portuguese. |
 | `panel_state.py` | `EmptyState` (title, hint, stacked buttons; the panel-empty component every panel uses), `PanelState`, `PanelAction`. |
 | `focus_ring.py` | `FocusRing`: a frame laid over a table, list, the traces or the card while it has the focus, taking no room. |
 | `table_filling.py` | `filling(table)`: content-sized columns measured once after a fill instead of once per cell. |
@@ -720,15 +727,37 @@ them all, exceptions listed and empty); docks, tables, the traces and each
 row, the map, the g-g diagram, the consistency plot, the card and the header
 are named, with a description where the name does not say how to use it (the
 traces' and the corner table's keys). The header's and the card's descriptions
-are rewritten with what they show (`SessionHeader.spoken`). Texts are
-`strings.A11Y_*`.
+are rewritten with what they show (`SessionHeader.spoken`), and each header
+figure is named with its caption ("Diferença: -0.310"), since it is selectable
+and a screen reader can land on it alone. Texts are `strings.A11Y_*`. Checked
+on 01/12/2026 against what Windows exposes to NVDA and Narrator - the real
+window's UI Automation tree, read with the native UIA 3 client (Qt puts the
+accessible description in `FullDescription`, which the .NET wrapper cannot
+read): names and descriptions arrive, and the six focusable elements it found
+without a name - the plots' drawing surfaces - no longer take focus
+(`plotting.make_plot`). The test now covers every widget with a focus policy,
+by Tab or by click, as the tree does. Exclusive chips are announced as check
+boxes: Qt's role for a checkable `QToolButton`.
 
 ### State objects (`session_state.py`; `ImportWorker`/`ImportRunner` in `import_worker.py`)
 
 - **`SessionPool`** — LRU of at most **2** open `Session`s (enough for a
   comparison against a pinned lap from another file). Evicting closes the DuckDB
   connection. `peek(session_id)` says whether one is open without opening it
-  or counting a use - what `lap_view.is_ready` asks.
+  or counting a use - what `lap_view.is_ready` asks. Opening is split in
+  three so its slow part can run elsewhere: `source_for(selection)` reads the
+  catalog (track length, corner names, tolerance) into a `SessionSource` on
+  the interface thread; `open_source(loader, source)` reads the file on
+  whichever thread calls it, with a connection of its own; `adopt(opened)`
+  takes the result into the pool. `get` does the three in a row.
+- **`SessionOpener`** (`session_opener.py`) — one opening at a time on its own
+  `QThread`: `open(selection, [OpenJob])` → `opened(selection, sessions)` or
+  `failed(selection, exception)`, both delivered on the interface thread.
+  The worker opens each job's file, analyses its lap (and, for the lap's own
+  session, every comparable lap), emits the sessions and never touches them
+  again: handed over, never shared. A reference that cannot be opened is
+  dropped, not an error. `stop()` (on close) quits the thread's loop, waits
+  for the file in hand and closes what it opened.
 - **`OpenSession`** — one session + a per-lap `LapAnalysis` cache + a lazily built
   `SessionAnalysis` + the track's `corner_references` from the catalog.
 - **`CurrentView`** — what is on screen right now (selection, primary, benchmark,
@@ -746,29 +775,38 @@ are rewritten with what they show (`SessionHeader.spoken`). Texts are
 
 ### Interaction flow
 
-`SessionBrowser.lap_selected(LapSelection)` → `MainWindow.show_lap` →
-(`lap_view.is_ready` false: `_show_opening`, every panel "Abrindo a sessão…",
-painted with `repaint()` before the work) → `lap_view.compose` (open session →
-`analysis_for(lap)` → `session_analysis()` → choose benchmark →
+`SessionBrowser.lap_selected(LapSelection)` → `MainWindow.show_lap`. When the
+lap's session is open (`lap_view.is_ready`): `lap_view.compose`
+(`analysis_for(lap)` → `session_analysis()`, cached → choose benchmark →
 `pipeline.delta_*` → figures) → `MainWindow._show` hands each panel its part →
-notices → resting status line; timing on the right. Redrawing the lap already
-on screen (another comparison, a renamed corner) puts the cursor back where it
-was. A `TelemetryError` goes to `_fail` (red banner with the cause, every
-panel pointing at it); any other exception does too, and is then re-raised for
-the log.
+notices → resting status line; timing on the right. When it is not:
+`_open_in_background` - every panel "Abrindo a sessão…", a busy cursor on the
+window, `lap_view.files_to_open` (the lap's session, and a pinned reference
+in another session at the same circuit) to `SessionOpener` - and the window
+keeps running; `_on_session_opened` adopts the sessions and calls `show_lap`
+again for whatever lap is wanted *now*, which may be another the user picked
+meanwhile (one opening at a time; nothing is queued, the latest choice
+wins). Redrawing the lap already on screen (another comparison, a renamed
+corner) puts the cursor back where it was. A `TelemetryError` - raised by
+`compose`, or reported by the opener - goes to `_fail` (red banner with the
+cause, every panel pointing at it); any other exception does too, and is
+re-raised for the log (on the opener's thread, logged there).
 
-**Synchronous on purpose (etapa 6).** `show_lap` stays on the interface thread.
-Measured with `scripts/bench_open_lap.py` (Windows platform, median): the first
-lap of a session opens in 0.44 s on the demo (5 comparable laps) and 0.55 s on
-35 laps, of which opening and analysing - what a worker could take - is 0.17 /
-0.39 s; another lap of the same session takes 0.23 s, all of it drawing, which
-must stay on this thread anyway. Before etapa 6 the drawing alone was 0.69 /
-0.84 s: `QTableWidget.setItem` re-measured content-sized columns on every cell
-(~200 ms for the corner table; `table_filling.filling`) and the chart rebuilt
-its apex markers on all six rows three times per lap (now visible rows only,
-unchanged seams skipped). The opening state is shown only when a file has to be
-opened: a corner rename re-stitches in ~20 ms and keeps the tables, and the
-keyboard, where they are.
+**Opening off the interface thread (etapa 6, revised 01/12/2026).** Measured
+with `scripts/bench_open_lap.py` (Windows platform, median), first lap of a
+session, request to lap drawn / longest the interface thread was held: demo
+395 / 145 ms, 35 laps 582 / 86 ms, 105 laps 1515 / 96 ms. Before, all of it
+held the window: 442, 548 and 1429 ms. The total grows a little (the threads
+share the GIL); the window never stops for more than 0.15 s. Another lap of an
+open session is drawn on the interface thread at once, ~0.23 s, nearly all of
+it drawing. Before etapa 6 the drawing alone was 0.69 / 0.84 s:
+`QTableWidget.setItem` re-measured content-sized columns on every cell (~200
+ms for the corner table; `table_filling.filling`) and the chart rebuilt its
+apex markers on all six rows three times per lap (now visible rows only,
+unchanged seams skipped). A corner rename re-stitches in ~20 ms on the
+interface thread and keeps the tables, and the keyboard, where they are.
+Tests that look at a window right after it opens a session wait for it with
+`tests/conftest.settle`.
 
 **One cursor for the whole window:** `chart.cursor_moved`, `track_map.distance_picked`,
 `corner_table.corner_selected` and `consistency.corner_selected` all feed
@@ -1074,17 +1112,11 @@ alone); CI also runs on `windows-latest`.
 
 ### Still open
 
-- **Session analysis is still synchronous on first lap view - now by decision
-  (etapa 6).** `show_lap` analyses every comparable lap of the session before
-  drawing it the first time, and the panels say so, painted, before it starts.
-  Measured (`scripts/bench_open_lap.py`, Windows): the first lap opens in
-  0.44 s on the demo, 0.55 s on 35 laps and **1.43 s on 105 laps** (75
-  comparable; opening and analysing 1.27 s of it, ~11 ms per comparable Fuji
-  lap); laps of Le Mans cost about three times Fuji's. Past about a second -
-  long races, Le Mans - a worker pays: it must open its own `Session` (a DuckDB
-  connection must not be shared across threads) or analyse from a snapshot of
-  the arrays, hand back plain `LapView` values, and drop results for a lap no
-  longer asked for. Drawing stays on the interface thread either way (~0.2 s).
+- ~~Session analysis is synchronous on first lap view.~~ **Resolved
+  (2026-12-01):** a session not yet open is read and analysed by
+  `SessionOpener` on its own thread, with its own `Session`; see "Opening off
+  the interface thread" in section 9. What stays on the interface thread is
+  drawing (~0.2 s per lap) and the catalog reads before an opening.
 - **Unused but tested utilities, kept deliberately:**
   `consistency.estimate_time_lost_from_speed` (fallback branch only),
   `resample.align_to_common_grid` / `resample_channels`,
@@ -1107,9 +1139,9 @@ alone); CI also runs on `windows-latest`.
   Windows and failed one pixel test on Ubuntu, the only runner whose offscreen
   platform has fonts; see the cache note in section 9. Text-dependent pixel
   tests have to allow for that.
-- **Qt's own texts are English** ("Show Details…", "OK", the file dialogs): no
-  Qt translation is loaded. Loading `qtbase_pt_BR` at startup touches
-  `main.py` and the packaging, and was left out of etapa 6.
+- ~~Qt's own texts are English.~~ **Resolved (2026-12-01):**
+  `qt_translation.install_qt_translation` at startup; the build checks it
+  loaded. The file dialogs are Windows' own and follow the system language.
 
 ---
 

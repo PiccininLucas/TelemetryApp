@@ -27,7 +27,7 @@ from lmu_telemetry.presentation.lap_list import best_lap, best_sectors
 from lmu_telemetry.presentation.session_browser import LapSelection
 from lmu_telemetry.presentation.session_header import SectorFigure, SessionSummary
 from lmu_telemetry.presentation.session_state import (
-    ComparisonMode, CurrentView, OpenSession, SessionPool,
+    ComparisonMode, CurrentView, OpenJob, OpenSession, SessionPool,
 )
 from lmu_telemetry.shared import strings
 from lmu_telemetry.shared.errors import TelemetryError
@@ -115,27 +115,44 @@ class LapView:
     figures: LapFigures | None
 
 
-def is_ready(
+def is_ready(sessions: SessionPool, selection: LapSelection) -> bool:
+    """Whether the lap's session is open, so `compose` takes no more than the
+    lap itself.
+
+    When it is not, the file has to be read and every comparable lap of it
+    analysed - half a second on a 35-lap session, 1.4 s on a 105-lap one - and
+    the window has that done off its own thread (`files_to_open`,
+    `session_opener`). An open session whose analysis was dropped by a corner
+    rename is ready: the laps stay cached and redoing the stitching takes
+    ~20 ms.
+    """
+    return sessions.peek(selection.session_id) is not None
+
+
+def files_to_open(
     sessions: SessionPool,
     selection: LapSelection,
     mode: ComparisonMode,
     pinned: LapSelection | None,
-) -> bool:
-    """Whether every file `compose` needs is already open.
+) -> list[OpenJob]:
+    """The files the lap needs that are not open yet, lap's own first.
 
-    When one is not, the lap waits for the file to be read and the whole
-    session analysed - half a second on a 35-lap session, 1.4 s on a 105-lap
-    one - and the window says so before it starts. An open session whose
-    analysis was dropped by a corner rename is ready: redoing the stitching
-    takes ~20 ms (the laps stay cached), and hiding the tables for it would
-    throw a keyboard user out of the corner they just renamed.
+    A pinned reference in another session is opened in the same run, so the
+    comparison does not open it on the interface thread afterwards; one at
+    another circuit is not, since the comparison will be refused. The
+    catalog is read here, on the caller's thread.
     """
+    jobs: list[OpenJob] = []
     if sessions.peek(selection.session_id) is None:
-        return False
+        jobs.append(OpenJob(sessions.source_for(selection), selection.lap_index,
+                            whole_session=True))
     if (mode is ComparisonMode.PINNED and pinned is not None
-            and pinned.session_id != selection.session_id):
-        return sessions.peek(pinned.session_id) is not None
-    return True
+            and pinned.session_id != selection.session_id
+            and pinned.track_name == selection.track_name
+            and sessions.peek(pinned.session_id) is None):
+        jobs.append(OpenJob(sessions.source_for(pinned), pinned.lap_index,
+                            whole_session=False))
+    return jobs
 
 
 def compose(

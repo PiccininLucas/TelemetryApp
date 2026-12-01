@@ -1,11 +1,12 @@
-"""Time how long opening a lap blocks the window.
+"""Time opening a lap, and how long it holds the window.
 
     .venv\\Scripts\\python.exe scripts\\bench_open_lap.py [--repeat 5] [--runs 3]
 
-`MainWindow.show_lap` runs on the interface thread. The first lap shown of a
-session pays for opening the file and for analysing **every comparable lap**
-of it (the corner table's "A ganhar" column and the consistency panel need the
-whole session); later laps of the same session reuse that. This measures both,
+The first lap shown of a session pays for opening the file and for analysing
+**every comparable lap** of it (the corner table's "A ganhar" column and the
+consistency panel need the whole session); that runs on `session_opener`'s
+thread, and the window draws the lap when it is done. Later laps of the same
+session reuse it and are drawn at once. This measures both,
 on the demo and on a session `--repeat` times as long built from it by
 `make_long_session.py`, in a throwaway data directory - never the user's.
 
@@ -17,10 +18,13 @@ Reported, as the median of `--runs` cold opens:
   consistency report;
 - **compose**: the rest of `lap_view.compose` (benchmark, delta, figures);
 - **draw**: handing the view to the panels and painting the window;
-- **notice**: putting every panel in its "opening" state and painting it,
-  which `show_lap` does before the work when the session is not open;
-- **cold**: `show_lap` end to end on a session not yet open;
-- **warm**: `show_lap` on another lap of the session once it is open.
+- **notice**: putting every panel in its "opening" state, which `show_lap`
+  does while the session opens;
+- **cold**: from `show_lap` on a session not yet open to the lap drawn;
+- **held**: the longest the interface thread was busy during that - the
+  longest the window could not answer a click;
+- **warm**: `show_lap` on another lap of the session once it is open (drawn
+  on the interface thread, so held all along).
 """
 
 from __future__ import annotations
@@ -72,6 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     settings = QtCore.QSettings(str(work / "layout.ini"), QtCore.QSettings.Format.IniFormat)
     window = MainWindow(build_gateways(), settings)
     window.show()
+    # The default lap opens in the background; let it land before measuring.
+    while window.opener.is_running:
+        app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 5)
     app.processEvents()
 
     browser = window.browser
@@ -85,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
 
         stages: dict[str, list[float]] = {
             key: [] for key in ("open", "lap", "session", "compose", "draw", "notice",
-                                "cold", "warm")
+                                "cold", "held", "warm")
         }
         for _run in range(arguments.runs):
             # Stage by stage, on a pool with nothing open.
@@ -110,12 +117,22 @@ def main(argv: list[str] | None = None) -> int:
             window._show_opening(first)
             stages["notice"].append(_ms(start))
 
-            # End to end, as the user meets it.
+            # End to end, as the user meets it: the event loop runs while the
+            # session opens, and each turn of it is timed - a long turn is the
+            # window not answering.
             window._sessions.close_all()
             start = time.perf_counter()
             window.show_lap(first)
+            held = _ms(start)
+            while window.opener.is_running or window._current is None:
+                turn = time.perf_counter()
+                app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 5)
+                held = max(held, _ms(turn))
+            turn = time.perf_counter()
             window.repaint()
+            held = max(held, _ms(turn))
             stages["cold"].append(_ms(start))
+            stages["held"].append(held)
             start = time.perf_counter()
             window.show_lap(second)
             window.repaint()

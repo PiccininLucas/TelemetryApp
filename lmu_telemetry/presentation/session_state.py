@@ -157,6 +157,57 @@ class OpenSession:
         self.session.close()
 
 
+@dataclass(frozen=True, slots=True)
+class SessionSource:
+    """What opening one session file needs, read from the catalog beforehand.
+
+    Reading these is quick and touches the catalog, which belongs to the
+    interface thread; opening the file and analysing it is slow and touches
+    only the file. Split like this, the slow part can run on another thread
+    with nothing shared (`open_source`).
+    """
+
+    session_id: str
+    path: str
+    track_length_m: float | None
+    #: `(distance_m, name)` for every corner the user named at this track.
+    corner_references: tuple[tuple[float, str], ...]
+    name_match_tolerance_m: float
+
+
+@dataclass(frozen=True, slots=True)
+class OpenJob:
+    """One file to open, and what to analyse in it before handing it over.
+
+    Attributes:
+        source: The file and what the catalog knows about its track.
+        lap_index: The lap to analyse first - the one asked for, or the pinned
+            reference lap of another session.
+        whole_session: Also analyse every comparable lap (the asked lap's own
+            session; a reference's session needs only its one lap).
+    """
+
+    source: SessionSource
+    lap_index: int
+    whole_session: bool
+
+
+def open_source(loader: SessionLoader, source: SessionSource) -> OpenSession:
+    """Open a session file as an `OpenSession`, on whichever thread calls it.
+
+    The session gets a connection of its own, made here. Whoever opened it is
+    its only user until it hands it over - see `session_opener`.
+
+    Raises:
+        TelemetryError: When the file cannot be read.
+    """
+    session = loader.load(source.path)
+    opened = OpenSession(source.session_id, session, source.track_length_m,
+                         source.name_match_tolerance_m)
+    opened.corner_references = list(source.corner_references)
+    return opened
+
+
 class SessionPool:
     """The open session files, at most `capacity` of them.
 
@@ -185,19 +236,31 @@ class SessionPool:
         if session_id in self._open:
             self._touch(session_id)
             return self._open[session_id]
+        return self.adopt(open_source(self._loader, self.source_for(selection)))
 
-        track_length = self._catalog.track_length(selection.track_name)
-        references = [
-            (reference.reference_distance_m, reference.name)
-            for reference in self._catalog.corner_references(selection.track_name)
-            if reference.reference_distance_m is not None and reference.name
-        ]
-        session = self._loader.load(selection.source_path)
-
-        self._open[session_id] = OpenSession(
-            session_id, session, track_length, self._catalog.name_match_tolerance_m()
+    def source_for(self, selection: LapSelection) -> SessionSource:
+        """What opening the selection's file needs from the catalog."""
+        return SessionSource(
+            session_id=selection.session_id,
+            path=selection.source_path,
+            track_length_m=self._catalog.track_length(selection.track_name),
+            corner_references=tuple(
+                (reference.reference_distance_m, reference.name)
+                for reference in self._catalog.corner_references(selection.track_name)
+                if reference.reference_distance_m is not None and reference.name
+            ),
+            name_match_tolerance_m=self._catalog.name_match_tolerance_m(),
         )
-        self._open[session_id].corner_references = references
+
+    def adopt(self, opened: OpenSession) -> OpenSession:
+        """Take a session opened elsewhere - by `session_opener`, on its own
+        thread - as one of the pool's. A session already open under the same
+        id stays, and the newcomer is closed."""
+        session_id = opened.session_id
+        if session_id in self._open:
+            opened.close()
+        else:
+            self._open[session_id] = opened
         self._touch(session_id)
         self._evict()
         return self._open[session_id]

@@ -5,6 +5,10 @@ ordem: 6
 status: concluida
 risco: baixo
 arquivos:
+  - main.py
+  - lmu_telemetry/presentation/session_opener.py
+  - lmu_telemetry/presentation/qt_translation.py
+  - lmu_telemetry/presentation/plotting.py
   - lmu_telemetry/presentation/panel_state.py
   - lmu_telemetry/presentation/focus_ring.py
   - lmu_telemetry/presentation/table_filling.py
@@ -33,9 +37,12 @@ arquivos:
   - lmu_telemetry/shared/strings.py
   - scripts/make_long_session.py
   - scripts/bench_open_lap.py
+  - scripts/build_exe.ps1
   - tests/test_keyboard.py
   - tests/test_states.py
   - tests/test_theme.py
+  - tests/test_packaging.py
+  - tests/conftest.py
 ---
 
 ## Escopo
@@ -73,7 +80,30 @@ Antes, cada painel tinha uma linha cinza própria, e várias diziam algo falso. 
 
 Com nada aberto, a exportação fica desabilitada: o menu mostra antes do clique que não há o que exportar.
 
-## Carregando: síncrono, com o estado pintado antes
+## Carregando
+
+**Revisão em 01/12/2026: a abertura de uma sessão saiu do thread da interface.** A decisão de 26/11, logo abaixo, era manter tudo síncrono. Ela foi revista ao fechar o que tinha ficado para depois. O arquivo é lido e a sessão analisada em `session_opener.SessionOpener`, num thread próprio. Enquanto isso a janela responde: o laço de eventos continua rodando, dá para escolher outra sessão e fechar ou mover painéis (os testes fazem as duas primeiras coisas). Quando termina, a volta é desenhada como uma volta de sessão já aberta. Medianas na plataforma `windows`, com `scripts/bench_open_lap.py`:
+
+| | Demo (5 comparáveis) | 35 voltas (25 comparáveis) | 105 voltas (75 comparáveis) |
+| --- | --- | --- | --- |
+| Primeira volta, do pedido à volta desenhada | 442 → 395 ms | 548 → 582 ms | 1429 → 1515 ms |
+| **Maior tempo com a janela parada** | **442 → 145 ms** | **548 → 86 ms** | **1429 → 96 ms** |
+| Outra volta da mesma sessão (desenhada na hora) | 238 → 233 ms | 228 → 234 ms | 234 → 229 ms |
+
+O total sobe um pouco: os dois threads disputam o GIL. Em troca, a janela nunca fica parada mais que 0,15 s, nem com 105 voltas.
+
+Como foi feito, sem nada compartilhado entre threads:
+
+- **O catálogo continua no thread da interface.** A distância da pista, os nomes das curvas e a tolerância são lidos ali (`SessionPool.source_for`) e viajam como valores (`SessionSource`).
+- **O worker abre o próprio `Session`.** A conexão DuckDB é dele (`session_state.open_source`). Ele analisa a volta e a sessão inteira e entrega o `OpenSession` por um sinal enfileirado. Depois disso não toca mais nele, e o `SessionPool` da janela passa a ser o único usuário (`adopt`).
+- **Uma abertura por vez.** Se o usuário escolhe outra sessão no meio, a janela não enfileira nada. Ao fim da que está rodando, ela olha o que é pedido agora (`_on_session_opened`) e pede de novo, se ainda faltar abrir. A sessão que terminou fica no pool.
+- **A referência fixada de outra sessão** é aberta na mesma corrida, para a comparação não a abrir depois no thread da interface.
+- **Fechar a janela no meio** espera o arquivo em mãos terminar e fecha o que ele abriu.
+- **Cursor de "ocupado, mas usável"** (`BusyCursor`) só na janela, durante a abertura.
+
+Os testes que olham a janela logo depois de abrir uma sessão passaram a esperar por ela (`tests/conftest.settle`). Os novos pegam a abertura no meio, com um carregador que espera um sinal: a janela responde, um painel pode ser fechado e a volta chega depois; a última volta pedida é a que aparece; fechar no meio fecha o arquivo. Nesta revisão, `tests/test_states.py` passou de 54 para 56 testes: o de "pintado antes da análise" deu lugar a esses três. `tests/test_packaging.py` ganhou 2 (tradução do Qt e diálogo de configuração), e `tests/test_layout_panels.py` ganhou 1 (os valores do cabeçalho com nome).
+
+### A decisão de 26/11 (mantida aqui como registro)
 
 `show_lap` foi medido com `scripts/bench_open_lap.py`, que importa o demo e uma sessão sintética longa numa pasta temporária. A sessão longa sai de `scripts/make_long_session.py`, que repete o demo N vezes e desloca o `GPS Time` e os eventos para o relógio continuar contínuo. Medianas na plataforma `windows`:
 
@@ -139,7 +169,7 @@ Toda mensagem diz o que aconteceu, a causa provável e o que fazer, nessa ordem.
 | Tabela de catálogo faltando | Causa sem próximo passo | Mais "Escolha outra sessão; se todas falharem assim, atualize o aplicativo." |
 | Exportação | "Não foi possível salvar: [Errno 13] Permission denied: '…'" | "Não foi possível salvar volta.png: a pasta não permite gravação, ou o arquivo está aberto em outro programa. Feche o arquivo (no Excel ou no leitor de PDF) ou escolha outra pasta, e exporte de novo." Também disco cheio, pasta que sumiu e erro inesperado. A exceção fica atrás de "Mostrar detalhes". |
 | Importação | "{arquivo}: {exceção}" | Uma linha por arquivo com a frase acima; erro inesperado: "erro inesperado ao ler o arquivo. Tente importá-lo de novo; se repetir, o detalhe técnico fica no log do aplicativo."; catálogo que não abre: "…Feche outras janelas do LMU Telemetry Analyzer e tente de novo." |
-| Configuração inválida | "O arquivo de configuração tem um problema e o aplicativo não pode abrir: {detalhe}" | Diz o que fazer: corrigir o item indicado ou apagar o arquivo. O detalhe continua no diálogo, porque nele está a chave errada. |
+| Configuração inválida | "O arquivo de configuração tem um problema e o aplicativo não pode abrir: {detalhe}" | Diz o que fazer: corrigir o item indicado ou apagar o arquivo. O detalhe vai no texto informativo do diálogo, porque nele está a chave errada. (No commit de 26/11 o `{detalhe}` tinha saído da frase, mas `main.py` ainda o passava para o `format` e ele não aparecia em lugar nenhum. Corrigido em 01/12, com teste.) |
 | Falha inesperada ao abrir uma volta | `show_lap` deixava a exceção escapar, com os painéis no estado anterior | Banner "erro inesperado no aplicativo…" e todos os painéis no estado de falha; a exceção continua subindo para o log. |
 
 A causa é lida das palavras do DuckDB (`duckdb_reader.open_failure_message`), conferidas em cada caso: "being used by another process" no Windows e "Could not set lock" nos outros sistemas, "not a valid DuckDB database" e "Reached the end of the file". `ERR_CHANNEL_NOT_FOUND` e `ERR_INVALID_FREQUENCY` não eram usadas em lugar nenhum e saíram.
@@ -165,7 +195,7 @@ De onde vieram os 16 px:
 
 | Pergunta | Decisão |
 | --- | --- |
-| Análise síncrona ou em worker? | **Síncrona, com o estado pintado antes.** Ver "Carregando". O que bloqueava era o desenho, e ele foi consertado. |
+| Análise síncrona ou em worker? | **Síncrona, com o estado pintado antes** (26/11). O que bloqueava era o desenho, e ele foi consertado. **Revista em 01/12:** a abertura de uma sessão foi para um worker, e a janela não para mais que 0,15 s. Ver "Carregando". |
 | O que o cartão da curva mostra no modo "Volta ideal"? | **Nada na seção "Contra a referência"; a seção some, como a tabela esconde esse grupo de colunas.** "Sem comparação ativa" era falso: a volta está sendo comparada, com a volta ideal, e o que cada curva perde para ela é o "A ganhar" da seção "Contra a volta ideal", logo abaixo. Sem comparação nenhuma, a seção continua e diz "Sem comparação ativa". |
 | O estado "Abrindo…" aparece em toda abertura de volta? | **Só quando falta abrir um arquivo.** Renomear uma curva refaz só a costura e a consistência, porque as voltas ficam em cache: ~20 ms, e 0,23 s com o redesenho, medidos em 35 voltas. Por isso não mostra o estado. Mostrar esconderia as tabelas e tiraria o teclado da curva recém-renomeada. |
 | Redesenhar a mesma volta (outra comparação, curva renomeada)? | **O cursor fica onde estava.** A tabela mantinha a linha antiga marcada enquanto o cartão voltava para a primeira curva; agora os dois seguem o cursor, e numa volta nova a seleção antiga sai. |
@@ -196,7 +226,20 @@ De onde vieram os 16 px:
 - **Foco sempre visível, contraste mínimo de 3:1 para o indicador e 4,5:1 para o texto.** **Feito e testado.** O anel tem 15:1 sobre o painel e 11,7:1 sobre o fundo de um chip escolhido. Em dez tipos de widget, um teste confere em pixel que o anel aparece com o foco e some sem ele, e outro que foco e escolha não ficam iguais num chip.
 - **Nada aumenta a largura mínima.** **Medido:** continua 757 px.
 
-Verificado à mão, com capturas na plataforma `windows`, porque o offscreen não tem fontes: cada estado de verdade (vazio, abrindo, arquivo corrompido, arquivo travado por outro processo, importando, resumo e caixa de falhas) e o anel em sessões, voltas, gráficos, curvas, cartão, consistência, chip, busca e combo. O arquivo travado foi simulado com uma conexão DuckDB de escrita aberta por outro processo, não com o jogo. **Não verificado:** um leitor de tela real (NVDA). Os nomes foram conferidos pela interface `QAccessible`, que é o que o leitor consulta, mas ninguém ouviu o resultado.
+Verificado à mão, com capturas na plataforma `windows`, porque o offscreen não tem fontes: cada estado de verdade (vazio, abrindo, arquivo corrompido, arquivo travado por outro processo, importando, resumo e caixa de falhas) e o anel em sessões, voltas, gráficos, curvas, cartão, consistência, chip, busca e combo. O arquivo travado foi simulado com uma conexão DuckDB de escrita aberta por outro processo, não com o jogo.
+
+**Leitor de tela (01/12/2026).** Não houve um NVDA tocando. O que foi feito é o que o NVDA e o Narrador leem: a janela real foi aberta e a árvore de UI Automation do Windows foi percorrida pelo cliente nativo (UIA 3). O cliente .NET do PowerShell não lê a `FullDescription`, onde o Qt põe a descrição acessível. A árvore confirma que chegam ao Windows:
+
+- os nomes dos docks, tabelas, gráficos, campos, filtros e chips;
+- as descrições com as teclas dos gráficos e o F2/Enter da tabela de curvas;
+- o resumo falado do cabeçalho e o do cartão.
+
+Ela também achou dois problemas, os dois corrigidos:
+
+- **Seis elementos focáveis sem nome:** os viewports dos gráficos. Eles agora não recebem foco; o clique continua focando o gráfico. O teste de nomes passou a cobrir qualquer widget com política de foco, não só os alcançáveis por Tab.
+- **Valores do cabeçalho lidos sem legenda:** "-0.310" passou a "Diferença: -0.310".
+
+Ficaram 115 elementos focáveis, todos com nome. Os chips de escolha única aparecem como "caixa de seleção", não como "botão de opção": é o papel que o Qt dá a um `QToolButton` checável, e trocar exige uma interface de acessibilidade própria.
 
 Medido: `scripts/bench_charts.py` antes e depois deu load 86,9 / 88,0 ms, paint 3,3 / 3,4, cursor 4,0 / 3,9 e pan 39,8 / 38,4: sem diferença. O bench não usa marcadores de curva, que é onde os gráficos mudaram; o ganho deles aparece em `bench_open_lap.py`.
 
@@ -204,9 +247,10 @@ Testes: `tests/test_keyboard.py` (41): o fluxo inteiro, a ordem do Tab, Tab sain
 
 ## Ficou para depois
 
-- **Textos do próprio Qt em inglês**: "Show Details…", "OK" e os diálogos de arquivo. Falta carregar a tradução `qtbase_pt_BR` na inicialização, o que mexe em `main.py` e no empacotamento (e pede o build do `.exe`).
-- **Análise fora do thread da interface**, quando as sessões longas pesarem: 1,4 s com 105 voltas em Fuji, e voltas de Le Mans custam cerca de três vezes isso. O desenho já está pronto para isso (um `Session` por thread). Ver "Still open".
-- **Leitor de tela real** (NVDA) não foi usado.
+- ~~**Textos do próprio Qt em inglês**~~ **Feito (01/12/2026).** `qt_translation.install_qt_translation` carrega o `qtbase_pt_BR` que vem com o PySide6, sempre em pt-BR, porque a interface é em português qualquer que seja o idioma do sistema. É o primeiro passo depois de criar a `QApplication`, para o diálogo de configuração inválida também sair traduzido. Agora aparecem "Mostrar detalhes...", "Cancelar", "Fechar" e "Flutuante" (nos docks) e "Copiar" e "Selecionar tudo" (nos campos). Os diálogos de arquivo são os nativos do Windows e seguem o idioma do sistema. O build confere no log que a tradução carregou: o PyInstaller coleta os `.qm` pelo hook do Qt, não pelo spec.
+- ~~**Análise fora do thread da interface**~~ **Feito (01/12/2026).** Ver "Carregando".
+- ~~**Leitor de tela**~~ **Verificado pela árvore de UI Automation (01/12/2026)**, não por um NVDA real. Ver "Critério de pronto".
+- **Chips de escolha única anunciados como caixa de seleção.** Pede uma `QAccessibleInterface` própria.
 - A **ordem do Tab segue o layout padrão**; com docks rearranjados ela não muda. As **abas de docks agrupados** não entram no Tab (os atalhos chegam a eles).
 - **Mapa e g-g** não recebem foco; o teclado move o cursor pelos gráficos.
 - A **barra de status ficou 3 px mais alta** pelo botão Cancelar.

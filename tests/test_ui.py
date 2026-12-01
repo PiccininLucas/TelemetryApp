@@ -21,6 +21,7 @@ from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from lmu_telemetry.domain.models import Lap, LapFlag, SessionInfo  # noqa: E402
 from lmu_telemetry.composition import build_gateways  # noqa: E402
+from tests.conftest import settle  # noqa: E402
 from lmu_telemetry.infrastructure.storage import catalog, paths  # noqa: E402
 from lmu_telemetry.shared import strings  # noqa: E402
 from lmu_telemetry.presentation import theme  # noqa: E402
@@ -1259,6 +1260,7 @@ def test_a_session_that_cannot_be_opened_is_an_error_not_a_warning(
 
     window = MainWindow(build_gateways())
     try:
+        settle(window)             # the opening fails in the background
         assert window._current is None
         assert not window.notices.isHidden()
         assert window.notices.severity is Severity.ERROR
@@ -1298,11 +1300,13 @@ def test_opening_a_deleted_session_removes_it_and_says_so(
 
     window = MainWindow(build_gateways())
     try:
+        settle(window)
         selection = window._selection
         assert selection is not None
         (tmp_path / "unmounted").mkdir()
 
         window.show_lap(selection)
+        settle(window)
 
         assert window._selection is None
         assert window.browser.tree.topLevelItemCount() == 0

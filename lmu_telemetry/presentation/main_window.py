@@ -24,8 +24,9 @@ moved, tabbed together or floated; the arrangement is remembered between runs
 (`QSettings`), and "Restaurar layout padrão" puts it back.
 
 This module only builds and connects. What a lap looks like is worked out in
-`lap_view`, the commands live in `window_actions`, saving files in `exporting`
-and the import thread in `import_worker`.
+`lap_view`, the commands live in `window_actions`, saving files in `exporting`,
+the import thread in `import_worker` and the opening of a session not yet open
+in `session_opener`.
 
 **States.** Every panel says why it is empty - nothing open, a session opening,
 one that failed, a lap with too little data - with the shared
@@ -62,6 +63,7 @@ from lmu_telemetry.presentation.notice_banner import NoticeBanner, Severity
 from lmu_telemetry.presentation.panel_state import PanelAction, PanelState
 from lmu_telemetry.presentation.session_browser import LapSelection, SessionBrowser
 from lmu_telemetry.presentation.session_header import SessionHeader
+from lmu_telemetry.presentation.session_opener import SessionOpener
 from lmu_telemetry.presentation.session_state import (
     ComparisonMode, CurrentView, SessionPool,
 )
@@ -112,6 +114,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mode = ComparisonMode.SESSION_BEST
 
         self.importer = ImportRunner(gateways.importer, self)
+        #: Opens and analyses a session not yet open, off this thread.
+        self.opener = SessionOpener(gateways.sessions, self)
+        #: When the lap being opened was asked for, for the timing figure.
+        self._requested_at: float | None = None
         self.exporter = LapExporter(self, gateways.exporter, lambda: self._current)
 
         self.setWindowTitle(strings.WINDOW_TITLE)
@@ -248,6 +254,12 @@ class MainWindow(QtWidgets.QMainWindow):
             action.triggered.connect(lambda _checked=False, k=key: self.focus_panel(k))
 
         progress = self.status.import_progress
+        self.opener.opened.connect(self._on_session_opened)
+        self.opener.failed.connect(self._on_session_failed)
+        # Busy, not wait: the window answers while a session opens.
+        self.opener.busy_changed.connect(
+            lambda busy: self.setCursor(QtCore.Qt.CursorShape.BusyCursor) if busy
+            else self.unsetCursor())
         self.importer.busy_changed.connect(
             lambda busy: commands.set_import_enabled(not busy))
         self.importer.file_started.connect(progress.file_started)
@@ -552,15 +564,18 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_lap(self, selection: LapSelection) -> None:
         """Load and draw the chosen lap, with its comparison.
 
-        On the interface thread, on purpose (see the etapa 6 page): the first
-        lap of a session waits for the session's analysis, and the panels say
-        so - painted - before that starts, rather than freezing on the last
-        lap's figures. Later laps of the session are ready and skip that.
+        A lap of a session already open is drawn here and now (~0.2 s, almost
+        all of it drawing). The first lap of a session needs the file read and
+        the whole session analysed first, which `session_opener` does on its
+        own thread; the panels say "Abrindo a sessão..." meanwhile, the window
+        stays usable, and `_on_session_opened` comes back here when it is done.
         """
-        started = time.perf_counter()
         self._selection = selection
-        if not lap_view.is_ready(self._sessions, selection, self._mode, self._pinned):
-            self._show_opening(selection)
+        if not lap_view.is_ready(self._sessions, selection):
+            self._open_in_background(selection)
+            return
+        started = self._requested_at or time.perf_counter()
+        self._requested_at = None
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
             try:
@@ -580,18 +595,51 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QApplication.restoreOverrideCursor()
         self.status.set_timing((time.perf_counter() - started) * 1000.0)
 
-    def _show_opening(self, selection: LapSelection) -> None:
-        """Tell every panel the session is being opened, and paint it now.
+    def _open_in_background(self, selection: LapSelection) -> None:
+        """Have the selection's session opened off this thread.
 
-        `repaint` paints synchronously, so the words are on screen before the
-        analysis takes the thread - not queued behind it.
+        One opening at a time: while one runs, this only says what is wanted
+        now, and `_on_session_opened` asks for it when the running one ends -
+        a user clicking through five sessions waits for at most two.
         """
+        self._show_opening(selection)
+        if self._requested_at is None:
+            self._requested_at = time.perf_counter()
+        if self.opener.is_running:
+            return
+        try:
+            jobs = lap_view.files_to_open(self._sessions, selection, self._mode, self._pinned)
+        except Exception as exc:  # noqa: BLE001 - the catalog could not be read
+            self._requested_at = None
+            self._fail(selection, exc)
+            return
+        self.opener.open(selection, jobs)
+
+    def _on_session_opened(self, _asked: LapSelection, sessions: list) -> None:
+        """A session the opener read and analysed: into the pool, and on with
+        whatever lap is wanted now - the one asked for, or another the user
+        picked while waiting."""
+        for opened in sessions:
+            self._sessions.adopt(opened)
+        if self._selection is not None:
+            self.show_lap(self._selection)
+
+    def _on_session_failed(self, asked: LapSelection, exc: Exception) -> None:
+        if self._selection == asked:
+            self._requested_at = None
+            self._fail(asked, exc)
+        elif self._selection is not None:
+            # The user moved on while it failed; open what is wanted now.
+            self.show_lap(self._selection)
+
+    def _show_opening(self, selection: LapSelection) -> None:
+        """Tell every panel the session is being opened. The window keeps
+        running meanwhile, so this is painted like any other change."""
         self._show_everywhere(Showing.OPENING, selection=selection)
         self.status.notify(strings.STATUS_OPENING.format(
             name=Path(selection.source_path).name,
             n=self.browser.comparable_count(selection.session_id),
         ), sticky=True)
-        self.repaint()
 
     def _show_everywhere(
         self, showing: Showing, *, selection: LapSelection | None = None
@@ -818,9 +866,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """The user picked a different stint from the selector."""
         if self._selection is None:
             return
-        try:
-            opened = self._sessions.get(self._selection)
-        except TelemetryError:
+        # Never opens a file here: the chips exist only while a lap of an
+        # open session is drawn.
+        opened = self._sessions.peek(self._selection.session_id)
+        if opened is None:
             return
         stints = opened.session_analysis().stints
         if 0 <= index < len(stints):
@@ -860,6 +909,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         self.importer.stop()
+        self.opener.stop()
         self._save_layout()
         self._sessions.close_all()
         super().closeEvent(event)
